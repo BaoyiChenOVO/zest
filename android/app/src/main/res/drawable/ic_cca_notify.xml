@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Cute orange with leaf silhouette for status bar notification -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,7 C16.2,7 19.5,10 19.5,14 C19.5,18 16.2,21 12,21 C7.8,21 4.5,18 4.5,14 C4.5,10 7.8,7 12,7 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12.3,6.4 C12.8,3.8 15.2,2.7 17.8,3.4 C17.1,6 14.8,7.2 12.3,6.4 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M11.1,6.3 C10.4,4.8 8.9,4.4 7.8,5 C8.4,6.4 9.7,6.9 11.1,6.3 Z" />
+</vector>

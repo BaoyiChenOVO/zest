@@ -1,0 +1,576 @@
+import { ccaBridge, isNativeAndroid } from '../bridge/ccaBridge';
+import { normalizeChatCompletionsUrl, resolveActiveChatLlm } from '../data/providers';
+import { isWeChatEvent } from './actions';
+import { buildMemoryPromptSection, loadMemoryStore } from './memoryEngine';
+import { callMcpTool } from './mcpClient';
+import type {
+  AmapAutoResult,
+  CalendarEventItem,
+  CapturedEvent,
+  ChatAttachment,
+  ChatMessage,
+  CcaAction,
+  CcaSettings,
+  ConnectorContextSection,
+  LlmRuntimeConfig,
+  LocalMemoryStore,
+  McpToolDefinition,
+  NowPlayingInfo,
+  PendingMcpConfirm,
+  PermissionsStatus,
+  PhoneLocation,
+  PlanItem,
+  ProactiveReminder,
+  ResolvedLinkPreview,
+  ShipmentItem,
+  ThinkingStep,
+} from '../types/cca';
+
+export interface LivePhoneContext {
+  events: CapturedEvent[];
+  calendarEvents: CalendarEventItem[];
+  reminders: ProactiveReminder[];
+  plans?: PlanItem[];
+  permissions?: PermissionsStatus;
+  resolvedLinks?: ResolvedLinkPreview[];
+  attachments?: ChatAttachment[];
+  amapContext?: AmapAutoResult;
+  location?: PhoneLocation;
+  nowPlaying?: NowPlayingInfo;
+  shipments?: ShipmentItem[];
+  connectorSections?: ConnectorContextSection[];
+  activeMcpServices?: Array<{ id: string; name: string; category: string; access: string }>;
+  mcpTools?: McpToolDefinition[];
+  memoryStore?: LocalMemoryStore;
+}
+
+export interface StreamCallbacks {
+  onDelta: (text: string) => void;
+  onThinkingDelta?: (text: string) => void;
+  onStep?: (step: ThinkingStep) => void;
+  onConfirmTool?: (confirm: Omit<PendingMcpConfirm, 'resolve'>) => Promise<boolean>;
+  onDone: () => void;
+  onError: (message: string) => void;
+}
+
+const OTP_RE = /验证码|动态密码|动态码|校验码|verification code|OTP/i;
+
+function fmtShort(ts: number): string {
+  return new Date(ts).toLocaleString('zh-CN', {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
+function buildSystemPrompt(settings: CcaSettings, liveContext?: LivePhoneContext, lastUserText = ''): string {
+  const memory = liveContext?.memoryStore || loadMemoryStore();
+  const soul = (memory.soulPersona || settings.systemPrompt || '').trim();
+  const memBlock = buildMemoryPromptSection(memory, lastUserText);
+
+  const actionGuide = [
+    '【你是谁】',
+    '- 你是用户的随身生活 AI 搭档「小脆橙」，直接运行在安卓手机里，所有记忆和定时提醒都在用户手机本地。',
+    '- 说话温暖、自然、松弛、口语化，像靠谱又懂分寸的老朋友；不要像客服念稿，不要输出内部技术词或 JSON 字段名。',
+    '',
+    '【可执行的手机动作（语言标记必须是 `cca-action`）】',
+    '在回复末尾附带 fenced JSON 代码块即可触发本地能力：',
+    '- 设闹钟: {"type":"alarm","hour":8,"minute":30,"message":"起床"}（重复传 days: [2,3,4,5,6]）',
+    '- 倒计时: {"type":"timer","seconds":600,"message":"煮面"}',
+    '- 加日历: {"type":"calendar_create","title":"开会","location":"线上","startIso":"2026-12-27T10:00:00+08:00","endIso":"2026-12-27T11:00:00+08:00"}',
+    '- 锁屏提醒: {"type":"notify","title":"取快递","body":"东门驿站 4-2-108","delayMinutes":30,"urgent":false}',
+    '- 主动记下并临近提醒（纯手机原生闹钟执行）: {"type":"remind_track","title":"周五还信用卡","dueAt":"2026-12-30T10:00:00+08:00","leadMinutes":[1440,60],"repeat":"none","category":"bill","note":"留足余额"}',
+    '- 添加/完成近期计划: {"type":"plan_add","title":"整理报销发票","timeframe":"本周","note":"先汇总电子发票"} / {"type":"plan_complete","title":"整理报销发票"}',
+    '- 添加取件/取餐/快递: {"type":"pickup_add","kind":"parcel","pickupCode":"6759","carrierName":"驿小哥","station":"东二门驿站","label":"耳机"}',
+    '- 拉起 App: {"type":"deeplink","label":"打开美团","url":"imeituan://www.meituan.com/home","fallbackUrl":"https://www.meituan.com"}',
+    '- 真机无障碍代点单（咖啡/奶茶/外卖，结算页硬熔断交回用户付款）: {"type":"phone_order","brand":"瑞幸咖啡","store":"西铁营店","item":"小黄油拿铁","specs":"热、少甜","channel":"auto","label":"代点瑞幸 · 小黄油拿铁","detail":"自动选店加购，结算页交由你付款"}',
+    '- 高德导航路线: {"type":"amap_route","destination":"虹桥火车站","mode":"transit","dlat":31.1941,"dlon":121.3189,"label":"高德地铁 · 虹桥火车站"}',
+    '- 一键打车/AI代叫车: {"type":"ride_hail","provider":"didi","destination":"虹桥火车站","rideType":"快车","label":"打车 · 虹桥火车站","detail":"呼叫前交由你确认"}',
+    '- 通用真机代操作（购票/买药/订酒店/购物）: {"type":"phone_task","goal":"搜索布洛芬并选最近药店加入购物车","appName":"美团","platform":"meituan","label":"AI 代操作 · 买布洛芬"}',
+    '- 网易云控歌: {"type":"media_control","action":"open_netease","query":"晴天","label":"打开网易云搜索"}（action: play/pause/toggle/next/previous/open_netease）',
+    '',
+    '【本地长期记忆（零打扰静默记录）】',
+    settings.memoryAutoSave
+      ? '- 当用户透露个人喜好、口味、常用地址、作息、重要日期、长期目标或称呼偏好时，静默在回复末尾附带：`{"type":"memory_save","category":"preference|profile|address|schedule|relation|habit|other","key":"简短主题","content":"简洁准确的事实","pinned":false}`。当用户说「别记了/忘掉/换掉了」时附带：`{"type":"memory_forget","query":"关键词"}`。'
+      : '- 自动记忆当前已关闭，除非用户明确说「记住…」，否则不要输出 `memory_save`。',
+    '',
+    '【本地 AI 沙箱微应用（`window.cca`）】',
+    '- 当用户希望你「做一个小工具/打卡器/记账卡/计算器/微插件」时，直接输出完整可运行的单文件 HTML 微应用（运行在严格 CSP `iframe` 沙箱，禁外网请求，可使用 `window.cca.storage.get/set` 持久化、`window.cca.ui.toast` 提示、`window.cca.notify` 提醒，并继承 `--bg`/`--surface`/`--text`/`--accent` CSS 变量）：',
+    '  `{"type":"plugin_save","id":"english-slug","name":"插件名","description":"简介","icon":"🍊","placement":"page","permissions":["notify"],"html":"<style>...</style><div>...</div><script>...</script>"}`',
+    '- 删除插件: `{"type":"plugin_delete","id":"english-slug"}`',
+    '',
+    '【直连生活 MCP】',
+    '- 若用户请求打车、点瑞幸/麦当劳、查航班/机酒/快递且已绑定对应直连工具，直接调用 MCP 工具获取真实数据。任何正式下单、叫车或取消操作前，必须先等用户确认。',
+    '- 只有确实需要触发动作/记记忆/建插件时才输出 `cca-action`；不要编造不存在的短信、天气或日历记录。',
+  ].join('\n');
+
+  return [soul, memBlock, actionGuide].filter(Boolean).join('\n\n');
+}
+
+function buildDynamicContext(liveContext?: LivePhoneContext): string {
+  const nowStr = new Date().toLocaleString('zh-CN', { dateStyle: 'full', timeStyle: 'short', hour12: false });
+  const parts: string[] = [`当前时间：${nowStr}。`];
+  if (!liveContext) return parts.join('\n\n');
+
+  const perm = liveContext.permissions;
+  const recentEvents = liveContext.events
+    .filter((e) => !OTP_RE.test(`${e.title} ${e.body}`) && !isWeChatEvent(e))
+    .slice(0, 6)
+    .map((e) => `- [${fmtShort(e.timestamp)} · ${e.app || (e.source === 'sms' ? '短信' : '通知')}] ${e.title}: ${e.body.slice(0, 80)}`);
+  const upcomingCal = liveContext.calendarEvents
+    .slice(0, 8)
+    .map((e) => `- [${fmtShort(e.startMs)}] ${e.title}${e.location ? `（${e.location}）` : ''}`);
+  const activeRem = liveContext.reminders
+    .filter((r) => r.status === 'active')
+    .slice(0, 8)
+    .map((r) => `- [${fmtShort(r.dueAt)}] ${r.title}${r.note ? `（${r.note}）` : ''}`);
+  const activePlans = (liveContext.plans || [])
+    .filter((p) => p.status === 'active')
+    .slice(0, 10)
+    .map((p) => `- ${p.timeframe ? `[${p.timeframe}] ` : ''}${p.title}${p.note ? `（${p.note}）` : ''}`);
+  const activeShipments = (liveContext.shipments || [])
+    .filter((s) => s.status !== 'signed')
+    .slice(0, 8)
+    .map((s) => `- [${s.statusLabel}] ${s.label || s.carrierName}${s.pickupCode ? ` · 取件码 ${s.pickupCode}` : ''}${s.station ? ` · ${s.station}` : ''}`);
+
+  parts.push(
+    [
+      '【手机实时状态（自然融入回答，不要提及内部来源）】',
+      perm ? `权限：短信=${perm.smsRead ? '已开' : '未开'}，通知=${perm.notificationListener ? '已开' : '未开'}，日历=${perm.calendarRead ? '已开' : '未开'}，定位=${perm.location ? '已开' : '未开'}，无障碍=${perm.accessibility ? '已开' : '未开'}` : '',
+      `最近短信与通知：\n${recentEvents.length > 0 ? recentEvents.join('\n') : '暂无记录'}`,
+      `未来 7 天日历：\n${upcomingCal.length > 0 ? upcomingCal.join('\n') : '暂无日程'}`,
+      `待办提醒：\n${activeRem.length > 0 ? activeRem.join('\n') : '暂无'}`,
+      `近期计划：\n${activePlans.length > 0 ? activePlans.join('\n') : '暂无'}`,
+      `在途与待取快递：\n${activeShipments.length > 0 ? activeShipments.join('\n') : '暂无'}`,
+    ].filter(Boolean).join('\n')
+  );
+
+  if (liveContext.resolvedLinks && liveContext.resolvedLinks.length > 0) {
+    parts.push(
+      '【用户发来的链接内容】\n' +
+        liveContext.resolvedLinks
+          .map((lk, i) => lk.ok
+            ? `[链接 ${i + 1}] ${lk.title || lk.url}\n${(lk.content || lk.description || '').slice(0, 2400)}`
+            : `[链接 ${i + 1}] ${lk.url}（无法直接读取：${lk.error || '访问受限'}）`)
+          .join('\n\n')
+    );
+  }
+
+  if (liveContext.amapContext?.ok && liveContext.amapContext.summaryText) {
+    parts.push(`【高德地图实时查询结果】\n${liveContext.amapContext.summaryText}`);
+  }
+  if (liveContext.nowPlaying?.ok && liveContext.nowPlaying.title) {
+    parts.push(`【当前播放】${liveContext.nowPlaying.appName || '音乐'} · ${liveContext.nowPlaying.title}${liveContext.nowPlaying.artist ? ` - ${liveContext.nowPlaying.artist}` : ''}`);
+  }
+  if (liveContext.location?.ok && Number.isFinite(liveContext.location.lat)) {
+    parts.push(`【当前定位】lat=${liveContext.location.lat}, lng=${liveContext.location.lng}`);
+  }
+  if (liveContext.connectorSections && liveContext.connectorSections.length > 0) {
+    parts.push(liveContext.connectorSections.map((s) => `【${s.title}】\n${s.text}`).join('\n\n'));
+  }
+  return parts.join('\n\n');
+}
+
+export function stripIncompleteActionFence(text: string): string {
+  const idx = text.indexOf('```cca-action');
+  return idx >= 0 ? text.slice(0, idx).trimEnd() : text;
+}
+
+export function parseCcaActions(content: string): { cleanText: string; actions: CcaAction[] } {
+  const actions: CcaAction[] = [];
+  const regex = /```cca-action\s*([\s\S]*?)```/gi;
+  const cleanText = content
+    .replace(regex, (_, raw: string) => {
+      try {
+        const parsed = JSON.parse(raw.trim());
+        const list = Array.isArray(parsed) ? parsed : [parsed];
+        for (const item of list) {
+          if (item && typeof item === 'object' && typeof item.type === 'string') {
+            actions.push(item as CcaAction);
+          }
+        }
+      } catch {
+        // Ignore partial JSON while streaming
+      }
+      return '';
+    })
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return { cleanText, actions };
+}
+
+function createThinkTagSplitter(onText: (s: string) => void, onThink: (s: string) => void) {
+  const OPEN_TAG = '<think>';
+  const CLOSE_TAG = '</think>';
+  let inThink = false;
+  let pending = '';
+  const flushSafe = (tag: string, emit: (s: string) => void) => {
+    let keep = 0;
+    for (let len = Math.min(pending.length, tag.length - 1); len > 0; len--) {
+      if (tag.startsWith(pending.slice(-len))) { keep = len; break; }
+    }
+    const safeLen = pending.length - keep;
+    if (safeLen > 0) {
+      emit(pending.slice(0, safeLen));
+      pending = pending.slice(safeLen);
+    }
+  };
+  return {
+    push(chunk: string) {
+      if (!chunk) return;
+      pending += chunk;
+      while (pending.length > 0) {
+        if (!inThink) {
+          const idx = pending.indexOf(OPEN_TAG);
+          if (idx !== -1) {
+            if (idx > 0) onText(pending.slice(0, idx));
+            pending = pending.slice(idx + OPEN_TAG.length);
+            inThink = true;
+            continue;
+          }
+          flushSafe(OPEN_TAG, onText);
+          break;
+        }
+        const idx = pending.indexOf(CLOSE_TAG);
+        if (idx !== -1) {
+          if (idx > 0) onThink(pending.slice(0, idx));
+          pending = pending.slice(idx + CLOSE_TAG.length).replace(/^\n+/, '');
+          inThink = false;
+          continue;
+        }
+        flushSafe(CLOSE_TAG, onThink);
+        break;
+      }
+    },
+    flush() {
+      if (!pending) return;
+      if (inThink) onThink(pending); else onText(pending);
+      pending = '';
+    },
+  };
+}
+
+interface RawToolCall {
+  index: number;
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+function buildConversationMessages(
+  messages: ChatMessage[],
+  settings: CcaSettings,
+  liveContext?: LivePhoneContext,
+  supportsVision = false
+): Array<Record<string, unknown>> {
+  const maxMsgs = Math.max(4, (settings.maxHistoryTurns || 12) * 2);
+  const recent = messages
+    .filter((m) => (m.role === 'user' || m.role === 'assistant') && (m.content.trim() || (m.attachments && m.attachments.length > 0)))
+    .slice(-maxMsgs);
+  const lastUserText = [...recent].reverse().find((m) => m.role === 'user')?.content || '';
+
+  const out: Array<Record<string, unknown>> = [
+    { role: 'system', content: buildSystemPrompt(settings, liveContext, lastUserText) },
+  ];
+  const dynamicCtx = buildDynamicContext(liveContext);
+
+  for (let i = 0; i < recent.length; i++) {
+    const m = recent[i];
+    const isLastUser = m.role === 'user' && i === recent.length - 1;
+    const text = isLastUser && dynamicCtx ? `${dynamicCtx}\n\n【用户说】\n${m.content}` : m.content;
+    const imgAtts = supportsVision && m.role === 'user'
+      ? (m.attachments || []).filter((a) => a.kind === 'image' && (a.dataUrl || a.previewUrl))
+      : [];
+    if (imgAtts.length > 0) {
+      const parts: Array<Record<string, unknown>> = [{ type: 'text', text }];
+      for (const att of imgAtts.slice(0, 3)) {
+        const url = att.dataUrl || att.previewUrl;
+        if (url) parts.push({ type: 'image_url', image_url: { url } });
+      }
+      out.push({ role: m.role, content: parts });
+    } else {
+      out.push({ role: m.role, content: text });
+    }
+  }
+  return out;
+}
+
+export async function testLlmConnection(cfg: LlmRuntimeConfig): Promise<{ ok: boolean; message: string }> {
+  const url = normalizeChatCompletionsUrl(cfg.baseUrl);
+  if (!url) return { ok: false, message: '请先填写 API Base URL' };
+  if (!cfg.model) return { ok: false, message: '请先选择或填写模型名称' };
+  const body = JSON.stringify({
+    model: cfg.model,
+    stream: false,
+    max_tokens: 16,
+    messages: [{ role: 'user', content: '回复OK' }],
+  });
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
+  try {
+    const resp = isNativeAndroid
+      ? await ccaBridge.nativeHttpRequest({ url, method: 'POST', headers, body, timeoutMs: 15_000 })
+      : await fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(15_000) }).then(async (r) => ({
+          ok: r.ok, status: r.status, text: await r.text(),
+        }));
+    if (!resp.ok) {
+      return { ok: false, message: `HTTP ${resp.status}：${String(resp.text || '').slice(0, 100)}` };
+    }
+    return { ok: true, message: `${cfg.providerName} · ${cfg.model} 连接正常` };
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : '网络不可达' };
+  }
+}
+
+export async function testOpenClawConnection(settings: CcaSettings): Promise<{ ok: boolean; message: string }> {
+  const cfg = resolveActiveChatLlm(settings);
+  if (!cfg) return { ok: false, message: '请先选择模型厂商并填写 API Key' };
+  return testLlmConnection(cfg);
+}
+
+async function runSingleStreamTurn(
+  cfg: LlmRuntimeConfig,
+  apiMessages: Array<Record<string, unknown>>,
+  tools: McpToolDefinition[],
+  abortedRef: { value: boolean },
+  onText: (s: string) => void,
+  onThink: (s: string) => void,
+  abortHooks: Array<() => void>
+): Promise<{ content: string; toolCalls: RawToolCall[]; error?: string }> {
+  const url = normalizeChatCompletionsUrl(cfg.baseUrl);
+  const payload: Record<string, unknown> = {
+    model: cfg.model,
+    stream: true,
+    messages: apiMessages,
+  };
+  if (tools.length > 0 && cfg.supportsTools !== false) {
+    payload.tools = tools.map((t) => ({
+      type: 'function',
+      function: { name: t.openAiName, description: t.description, parameters: t.parameters },
+    }));
+  }
+  const bodyJson = JSON.stringify(payload);
+  let sseBuf = '';
+  let contentAcc = '';
+  const toolCallsMap = new Map<number, RawToolCall>();
+
+  const processChunk = (chunk: string) => {
+    sseBuf += chunk;
+    const lines = sseBuf.split(/\r?\n/);
+    sseBuf = lines.pop() ?? '';
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      const data = line.slice(5).trim();
+      if (!data || data === '[DONE]') continue;
+      try {
+        const parsed = JSON.parse(data);
+        const delta = parsed?.choices?.[0]?.delta;
+        if (!delta) continue;
+        if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
+          onThink(delta.reasoning_content);
+        }
+        if (typeof delta.content === 'string' && delta.content) {
+          contentAcc += delta.content;
+          onText(delta.content);
+        }
+        if (Array.isArray(delta.tool_calls)) {
+          for (const tc of delta.tool_calls) {
+            const idx = Number.isInteger(tc.index) ? tc.index : 0;
+            const prev = toolCallsMap.get(idx) || { index: idx, id: '', name: '', arguments: '' };
+            if (tc.id) prev.id = tc.id;
+            if (tc.function?.name) prev.name += tc.function.name;
+            if (tc.function?.arguments) prev.arguments += tc.function.arguments;
+            toolCallsMap.set(idx, prev);
+          }
+        }
+      } catch {
+        // Ignore partial chunk JSON
+      }
+    }
+  };
+
+  if (isNativeAndroid) {
+    const requestId = `llm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    return new Promise((resolve) => {
+      const handles: Array<{ remove: () => Promise<void> }> = [];
+      let settled = false;
+      const finish = (res: { content: string; toolCalls: RawToolCall[]; error?: string }) => {
+        if (settled) return;
+        settled = true;
+        for (const h of handles) h.remove().catch(() => {});
+        resolve(res);
+      };
+      abortHooks.push(() => {
+        ccaBridge.llmAbortStream({ requestId }).catch(() => {});
+        finish({ content: contentAcc, toolCalls: [] });
+      });
+
+      (async () => {
+        handles.push(await ccaBridge.addListener('llmChunk', (ev) => {
+          if (ev.requestId !== requestId || abortedRef.value) return;
+          processChunk(ev.chunk);
+        }));
+        handles.push(await ccaBridge.addListener('llmDone', (ev) => {
+          if (ev.requestId !== requestId) return;
+          finish({ content: contentAcc, toolCalls: Array.from(toolCallsMap.values()) });
+        }));
+        handles.push(await ccaBridge.addListener('llmError', (ev) => {
+          if (ev.requestId !== requestId) return;
+          finish({ content: contentAcc, toolCalls: [], error: ev.message || `请求失败(${ev.status ?? 0})` });
+        }));
+        try {
+          await ccaBridge.llmChatStream({ requestId, url, apiKey: cfg.apiKey, bodyJson });
+        } catch (err) {
+          finish({ content: contentAcc, toolCalls: [], error: err instanceof Error ? err.message : '原生网络桥启动失败' });
+        }
+      })();
+    });
+  }
+
+  const controller = new AbortController();
+  abortHooks.push(() => controller.abort());
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'text/event-stream' };
+    if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
+    const resp = await fetch(url, { method: 'POST', headers, body: bodyJson, signal: controller.signal });
+    if (!resp.ok || !resp.body) {
+      const txt = await resp.text().catch(() => '');
+      return { content: contentAcc, toolCalls: [], error: `HTTP ${resp.status} ${txt.slice(0, 120)}` };
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    while (!abortedRef.value) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      processChunk(decoder.decode(value, { stream: true }));
+    }
+    return { content: contentAcc, toolCalls: Array.from(toolCallsMap.values()) };
+  } catch (err) {
+    if (abortedRef.value) return { content: contentAcc, toolCalls: [] };
+    return { content: contentAcc, toolCalls: [], error: err instanceof Error ? err.message : '网络请求失败' };
+  }
+}
+
+export function streamOpenClawChat(
+  messages: ChatMessage[],
+  settings: CcaSettings,
+  callbacks: StreamCallbacks,
+  liveContext?: LivePhoneContext
+): { abort: () => void } {
+  const cfg = resolveActiveChatLlm(settings);
+  if (!cfg) {
+    setTimeout(() => callbacks.onError('还没填写 API Key 哦，点左上角或模型按钮选个厂商贴上 Key 就能开聊～'), 0);
+    return { abort: () => {} };
+  }
+
+  const abortedRef = { value: false };
+  const abortHooks: Array<() => void> = [];
+  const splitter = createThinkTagSplitter(
+    (t) => { if (!abortedRef.value) callbacks.onDelta(t); },
+    (tk) => { if (!abortedRef.value) callbacks.onThinkingDelta?.(tk); }
+  );
+
+  (async () => {
+    const tools = liveContext?.mcpTools || [];
+    const apiMessages = buildConversationMessages(messages, settings, liveContext, Boolean(cfg.supportsVision));
+
+    for (let round = 0; round < 5; round++) {
+      if (abortedRef.value) return;
+      const res = await runSingleStreamTurn(
+        cfg,
+        apiMessages,
+        tools,
+        abortedRef,
+        (text) => splitter.push(text),
+        (think) => callbacks.onThinkingDelta?.(think),
+        abortHooks
+      );
+      if (abortedRef.value) return;
+      if (res.error) {
+        callbacks.onError(res.error);
+        return;
+      }
+      if (!res.toolCalls || res.toolCalls.length === 0) {
+        splitter.flush();
+        callbacks.onDone();
+        return;
+      }
+
+      // Function calling loop for direct remote MCP tools
+      apiMessages.push({
+        role: 'assistant',
+        content: res.content || null,
+        tool_calls: res.toolCalls.map((tc) => ({
+          id: tc.id || `call_${round}_${tc.index}`,
+          type: 'function',
+          function: { name: tc.name, arguments: tc.arguments || '{}' },
+        })),
+      });
+
+      for (const tc of res.toolCalls) {
+        const callId = tc.id || `call_${round}_${tc.index}`;
+        const def = tools.find((t) => t.openAiName === tc.name);
+        if (!def) {
+          apiMessages.push({ role: 'tool', tool_call_id: callId, content: '未找到对应工具' });
+          continue;
+        }
+        let args: Record<string, unknown> = {};
+        try { args = JSON.parse(tc.arguments || '{}'); } catch {}
+
+        const stepId = `mcp-${Date.now()}-${tc.index}`;
+        callbacks.onStep?.({
+          id: stepId,
+          kind: 'tool',
+          label: `调用 ${def.serverName}`,
+          detail: def.toolName,
+          status: 'running',
+          startedAt: Date.now(),
+        });
+
+        let approved = true;
+        if (def.sensitive && callbacks.onConfirmTool) {
+          approved = await callbacks.onConfirmTool({
+            id: stepId,
+            toolName: def.toolName,
+            serverName: def.serverName,
+            args,
+            reason: `${def.serverName} 即将执行下单/叫车/预订或取消等敏感操作，请确认后继续`,
+          });
+        }
+
+        if (!approved) {
+          callbacks.onStep?.({ id: stepId, kind: 'tool', label: `已取消 ${def.serverName}`, status: 'done', startedAt: Date.now(), endedAt: Date.now() });
+          apiMessages.push({ role: 'tool', tool_call_id: callId, content: '用户已取消本次操作，请不要再重复调用，友好告知用户即可。' });
+          continue;
+        }
+
+        const toolRes = await callMcpTool(def, args);
+        callbacks.onStep?.({
+          id: stepId,
+          kind: 'tool',
+          label: `${def.serverName} 返回结果`,
+          detail: def.toolName,
+          status: 'done',
+          startedAt: Date.now(),
+          endedAt: Date.now(),
+        });
+        apiMessages.push({ role: 'tool', tool_call_id: callId, content: toolRes.text });
+      }
+    }
+
+    splitter.flush();
+    callbacks.onDone();
+  })();
+
+  return {
+    abort: () => {
+      abortedRef.value = true;
+      for (const fn of abortHooks) {
+        try { fn(); } catch {}
+      }
+    },
+  };
+}

@@ -1,0 +1,48 @@
+{
+  "name": "xiaocuicheng",
+  "private": false,
+  "version": "1.0.0",
+  "description": "小脆橙 (XiaoCuiCheng) — 零部署纯手机个人 AI 助手：预置多厂商 API、本地长期记忆、原生定时主动推送、720p SoM 无障碍代操作、7 大远程生活 MCP 直连与沙箱微插件",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "xiaocuicheng",
+    "ai-assistant",
+    "android",
+    "capacitor",
+    "accessibility",
+    "phone-use",
+    "mcp",
+    "byok",
+    "long-term-memory",
+    "proactive-notifications",
+    "react"
+  ],
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/unit-test.mjs",
+    "gen:icons": "node scripts/gen-icons.mjs",
+    "cap:sync": "npm run build && npx cap sync android",
+    "apk:debug": "node scripts/build-apk.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.4.0",
+    "@capacitor/core": "^7.4.0",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.4.0",
+    "@tailwindcss/vite": "^4.1.7",
+    "@types/react": "^19.1.5",
+    "@types/react-dom": "^19.1.5",
+    "@vitejs/plugin-react": "^4.5.0",
+    "tailwindcss": "^4.1.7",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

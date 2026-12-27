@@ -1,0 +1,583 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import type { PluginListenerHandle } from '@capacitor/core';
+import type {
+  CalendarEventItem,
+  CapturedEvent,
+  HubFeedItem,
+  CcaAppInfo,
+  NotificationActionLog,
+  NowPlayingInfo,
+  PermissionsStatus,
+  PhoneAgentStatusEvent,
+  PhoneLocation,
+  SharedItem,
+  StartPhoneAgentOptions,
+  UpdateProgressEvent,
+} from '../types/cca';
+
+export interface OpenClawStreamOptions {
+  requestId: string;
+  baseUrl: string;
+  token: string;
+  bodyJson: string;
+  modelOverride?: string;
+}
+
+export interface ScheduleNotificationOptions {
+  id: number;
+  title: string;
+  body: string;
+  delaySeconds: number;
+  urgent: boolean;
+  deepLinkUrl?: string;
+  deepLinkLabel?: string;
+}
+
+export interface CreateCalendarOptions {
+  title: string;
+  description?: string;
+  location?: string;
+  startMs: number;
+  endMs: number;
+}
+
+export interface NativeHttpResponse {
+  ok: boolean;
+  status: number;
+  headers?: Record<string, string>;
+  text: string;
+  error?: string;
+}
+
+export interface DirectLlmStreamOptions {
+  requestId: string;
+  url: string;
+  apiKey?: string;
+  headers?: Record<string, string>;
+  bodyJson: string;
+}
+
+export interface CcaBridgePlugin {
+  nativeHttpRequest(options: {
+    url: string;
+    method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
+    headers?: Record<string, string>;
+    body?: string;
+    timeoutMs?: number;
+  }): Promise<NativeHttpResponse>;
+  llmChatStream(options: DirectLlmStreamOptions): Promise<{ started: boolean }>;
+  llmAbortStream(options: { requestId: string }): Promise<{ aborted: boolean }>;
+  syncProactiveConfig(options: {
+    config: Record<string, unknown>;
+    qweatherKey?: string;
+    qweatherHost?: string;
+    lat?: number;
+    lng?: number;
+  }): Promise<{ ok: boolean }>;
+  syncLocalParcels(options: { items: Array<Record<string, unknown>> }): Promise<{ ok: boolean }>;
+  syncLocalReminders(options: { items: Array<Record<string, unknown>> }): Promise<{ ok: boolean }>;
+  triggerProactiveScene(options: { scene: string }): Promise<{ ok: boolean; triggered?: boolean; message?: string }>;
+  isIgnoringBatteryOptimizations(): Promise<{ ignoring: boolean }>;
+  openBatteryOptimizationSettings(): Promise<void>;
+
+  openclawHealth(options: { baseUrl: string; token: string }): Promise<{
+    ok: boolean;
+    status: number;
+    message: string;
+  }>;
+  openclawChatStream(options: OpenClawStreamOptions): Promise<{ started: boolean }>;
+  openclawAbortStream(options: { requestId: string }): Promise<{ aborted: boolean }>;
+
+  getPermissionsStatus(): Promise<PermissionsStatus>;
+  requestNotificationPermission(): Promise<{ granted: boolean }>;
+  requestSmsPermissions(): Promise<{ granted: boolean }>;
+  requestCalendarPermissions(): Promise<{ granted: boolean }>;
+  requestLocationPermission(): Promise<{ granted: boolean }>;
+  getCurrentLocation(options?: { timeoutMs?: number; maxAgeMs?: number }): Promise<PhoneLocation>;
+  getNowPlaying(): Promise<NowPlayingInfo>;
+  controlMedia(options: { action: 'play' | 'pause' | 'toggle' | 'next' | 'previous' }): Promise<{ ok: boolean; error?: string; needsNotificationListener?: boolean }>;
+  showBigCodeNotification(options: {
+    id?: number;
+    brand: string;
+    code: string;
+    detail?: string;
+    deepLinkUrl?: string;
+    deepLinkLabel?: string;
+    label?: string;
+  }): Promise<{ ok: boolean; id?: number }>;
+  isNotificationListenerEnabled(): Promise<{ enabled: boolean }>;
+  openNotificationListenerSettings(): Promise<void>;
+  isAccessibilityEnabled(): Promise<{
+    enabled: boolean;
+    running: boolean;
+    androidVersion?: number;
+    supportsScreenshot?: boolean;
+  }>;
+  openAccessibilitySettings(): Promise<void>;
+  startPhoneAgent(options: StartPhoneAgentOptions): Promise<{
+    ok: boolean;
+    sessionId?: string;
+    needsAccessibility?: boolean;
+    message?: string;
+  }>;
+  stopPhoneAgent(options?: { reason?: string }): Promise<{ ok: boolean }>;
+  getPhoneAgentState(): Promise<PhoneAgentStatusEvent>;
+  openExactAlarmSettings(): Promise<void>;
+  openAppSettings(): Promise<void>;
+
+  scheduleNotification(options: ScheduleNotificationOptions): Promise<{
+    scheduled: boolean;
+    id: number;
+    fireAt: number;
+  }>;
+  openDeepLink(options: { url: string; fallbackUrl?: string }): Promise<{
+    opened: boolean;
+    usedFallback?: boolean;
+  }>;
+  consumeNotificationActions(): Promise<{ items: NotificationActionLog[] }>;
+
+  getRecentSms(options: { limit: number }): Promise<{ items: CapturedEvent[] }>;
+  getCapturedEvents(): Promise<{ items: CapturedEvent[] }>;
+  clearCapturedEvents(): Promise<void>;
+
+  consumePendingShare(): Promise<{ items: SharedItem[] }>;
+
+  configureHub(options: {
+    baseUrl: string;
+    token: string;
+    enabled: boolean;
+    proactiveSms?: boolean;
+    proactiveCalendar?: boolean;
+    filterOtp?: boolean;
+    keywords?: string[];
+  }): Promise<void>;
+  syncContextNow(): Promise<{ ok: boolean; delivered: number }>;
+  pollHubNow(): Promise<{ delivered: number }>;
+  getHubFeed(): Promise<{ items: HubFeedItem[] }>;
+  clearHubFeed(): Promise<void>;
+
+  setSystemBarsTheme(options: { theme: 'light' | 'dark' }): Promise<void>;
+  minimizeApp(): Promise<{ ok: boolean }>;
+  getAppInfo(): Promise<CcaAppInfo>;
+  openInstallPermissionSettings(): Promise<void>;
+  downloadAndInstallApk(options: {
+    url: string;
+    token: string;
+    expectedSha256?: string;
+  }): Promise<{ ok: boolean; needsPermission?: boolean; sha256?: string; message?: string }>;
+
+  listCalendarEvents(options: { daysAhead: number }): Promise<{ items: CalendarEventItem[] }>;
+  createCalendarEvent(options: CreateCalendarOptions): Promise<{ created: boolean; id?: string }>;
+  setAlarm(options: {
+    hour: number;
+    minute: number;
+    message: string;
+    days?: number[];
+    skipUi?: boolean;
+  }): Promise<{ ok: boolean; skippedUi?: boolean }>;
+  setTimer(options: {
+    seconds: number;
+    message: string;
+    skipUi?: boolean;
+  }): Promise<{ ok: boolean }>;
+
+  addListener(
+    eventName: 'llmChunk',
+    listener: (data: { requestId: string; chunk: string }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'llmDone',
+    listener: (data: { requestId: string }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'llmError',
+    listener: (data: { requestId: string; message: string; status?: number }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'openclawChunk',
+    listener: (data: { requestId: string; chunk: string }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'openclawDone',
+    listener: (data: { requestId: string }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'openclawError',
+    listener: (data: { requestId: string; message: string; status?: number }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'capturedEvent',
+    listener: (event: CapturedEvent) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'shareReceived',
+    listener: (item: SharedItem) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'notificationAction',
+    listener: (item: NotificationActionLog) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'hubInbox',
+    listener: (item: HubFeedItem) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'updateProgress',
+    listener: (ev: UpdateProgressEvent) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'backPressed',
+    listener: (data: { at: number }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'phoneAgentStatus',
+    listener: (ev: PhoneAgentStatusEvent) => void
+  ): Promise<PluginListenerHandle>;
+}
+
+export const isNativeAndroid = Capacitor.getPlatform() === 'android';
+
+const NativeCcaBridge = registerPlugin<CcaBridgePlugin>('CcaBridge');
+
+const noopHandle: PluginListenerHandle = {
+  remove: async () => {},
+};
+
+const now = Date.now();
+
+const MOCK_EVENTS: CapturedEvent[] = [
+  {
+    id: 'mock-sms-1',
+    source: 'sms',
+    app: '菜鸟驿站',
+    title: '106900095678',
+    body: '【菜鸟驿站】您的包裹已到达东门 3 号驿站，取件码 4-2-108，请于 20:00 前领取。',
+    timestamp: now - 18 * 60_000,
+  },
+  {
+    id: 'mock-notif-1',
+    source: 'notification',
+    app: '招商银行',
+    packageName: 'cmb.pb',
+    title: '动账提醒',
+    body: '您尾号 3028 账户消费支出人民币 36.50 元（美团外卖）。',
+    timestamp: now - 72 * 60_000,
+  },
+];
+
+const MOCK_CALENDAR: CalendarEventItem[] = [
+  {
+    id: 'mock-cal-1',
+    title: '项目周会同步',
+    location: '线上会议',
+    startMs: now + 90 * 60_000,
+    endMs: now + 150 * 60_000,
+  },
+  {
+    id: 'mock-cal-2',
+    title: '取快递 & 买日用品',
+    location: '东门驿站',
+    startMs: now + 4 * 3600_000,
+    endMs: now + 4.5 * 3600_000,
+  },
+];
+
+function wgs84ToGcj02Web(lng: number, lat: number): [number, number] {
+  if (lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271) {
+    return [lng, lat];
+  }
+  const transformLat = (x: number, y: number) => {
+    let ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x));
+    ret += ((20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI)) * 2.0) / 3.0;
+    ret += ((20.0 * Math.sin(y * Math.PI) + 40.0 * Math.sin((y / 3.0) * Math.PI)) * 2.0) / 3.0;
+    ret += ((160.0 * Math.sin((y / 12.0) * Math.PI) + 320.0 * Math.sin((y * Math.PI) / 30.0)) * 2.0) / 3.0;
+    return ret;
+  };
+  const transformLng = (x: number, y: number) => {
+    let ret = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x));
+    ret += ((20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI)) * 2.0) / 3.0;
+    ret += ((20.0 * Math.sin(x * Math.PI) + 40.0 * Math.sin((x / 3.0) * Math.PI)) * 2.0) / 3.0;
+    ret += ((150.0 * Math.sin((x / 12.0) * Math.PI) + 300.0 * Math.sin((x / 30.0) * Math.PI)) * 2.0) / 3.0;
+    return ret;
+  };
+  const a = 6378245.0;
+  const ee = 0.00669342162296594323;
+  let dlat = transformLat(lng - 105.0, lat - 35.0);
+  let dlng = transformLng(lng - 105.0, lat - 35.0);
+  const radlat = (lat / 180.0) * Math.PI;
+  let magic = Math.sin(radlat);
+  magic = 1.0 - ee * magic * magic;
+  const sqrtmagic = Math.sqrt(magic);
+  dlat = (dlat * 180.0) / (((a * (1.0 - ee)) / (magic * sqrtmagic)) * Math.PI);
+  dlng = (dlng * 180.0) / ((a / sqrtmagic) * Math.cos(radlat) * Math.PI);
+  return [lng + dlng, lat + dlat];
+}
+
+export const ccaBridge: CcaBridgePlugin = isNativeAndroid
+  ? NativeCcaBridge
+  : {
+      async openclawHealth() {
+        try {
+          const resp = await fetch('/api/openclaw/v1/chat/completions', {
+            method: 'OPTIONS',
+          });
+          return {
+            ok: resp.status < 500,
+            status: resp.status,
+            message: resp.status < 500 ? 'Web 代理可达' : `HTTP ${resp.status}`,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            status: 0,
+            message: err instanceof Error ? err.message : '连接失败',
+          };
+        }
+      },
+      async openclawChatStream() {
+        return { started: false };
+      },
+      async openclawAbortStream() {
+        return { aborted: true };
+      },
+      async getPermissionsStatus() {
+        return {
+          native: false,
+          notifications: typeof Notification !== 'undefined' && Notification.permission === 'granted',
+          smsRead: false,
+          smsReceive: false,
+          notificationListener: false,
+          calendarRead: false,
+          calendarWrite: false,
+          exactAlarm: false,
+          location: false,
+          accessibility: false,
+        };
+      },
+      async requestNotificationPermission() {
+        if (typeof Notification !== 'undefined') {
+          const res = await Notification.requestPermission();
+          return { granted: res === 'granted' };
+        }
+        return { granted: false };
+      },
+      async requestSmsPermissions() {
+        return { granted: false };
+      },
+      async requestCalendarPermissions() {
+        return { granted: false };
+      },
+      async requestLocationPermission() {
+        if (typeof navigator === 'undefined' || !navigator.geolocation) {
+          return { granted: false };
+        }
+        return new Promise((resolve) => {
+          navigator.geolocation.getCurrentPosition(
+            () => resolve({ granted: true }),
+            () => resolve({ granted: false }),
+            { enableHighAccuracy: false, timeout: 4500, maximumAge: 60_000 }
+          );
+        });
+      },
+      async getCurrentLocation(options) {
+        if (typeof navigator === 'undefined' || !navigator.geolocation) {
+          return { ok: false, error: '当前环境不支持定位' };
+        }
+        const timeoutMs = Math.max(1500, Math.min(12_000, options?.timeoutMs ?? 5000));
+        const maxAgeMs = Math.max(0, options?.maxAgeMs ?? 180_000);
+        return new Promise((resolve) => {
+          let settled = false;
+          const timer = window.setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              resolve({ ok: false, error: '定位超时' });
+            }
+          }, timeoutMs + 300);
+          navigator.geolocation.getCurrentPosition(
+            (pos) => {
+              if (settled) return;
+              settled = true;
+              window.clearTimeout(timer);
+              const wgsLat = pos.coords.latitude;
+              const wgsLng = pos.coords.longitude;
+              const [gcjLng, gcjLat] = wgs84ToGcj02Web(wgsLng, wgsLat);
+              resolve({
+                ok: true,
+                lat: gcjLat,
+                lng: gcjLng,
+                wgsLat,
+                wgsLng,
+                accuracy: pos.coords.accuracy,
+                timestamp: pos.timestamp || Date.now(),
+                provider: 'browser',
+                coordSystem: 'gcj02',
+              });
+            },
+            (err) => {
+              if (settled) return;
+              settled = true;
+              window.clearTimeout(timer);
+              resolve({
+                ok: false,
+                error: err.code === 1 ? '未授予定位权限' : err.message || '暂时无法获取定位',
+              });
+            },
+            { enableHighAccuracy: false, timeout: timeoutMs, maximumAge: maxAgeMs }
+          );
+        });
+      },
+      async isNotificationListenerEnabled() {
+        return { enabled: false };
+      },
+      async getNowPlaying() {
+        return {
+          ok: true,
+          hasSession: false,
+          playing: false,
+          title: '',
+          artist: '',
+          appName: '网易云音乐',
+          isNetease: true,
+        };
+      },
+      async controlMedia() {
+        return { ok: false, error: '请在安卓 App 中控制播放' };
+      },
+      async showBigCodeNotification() {
+        return { ok: true };
+      },
+      async openNotificationListenerSettings() {},
+      async isAccessibilityEnabled() {
+        return { enabled: false, running: false, supportsScreenshot: false };
+      },
+      async openAccessibilitySettings() {},
+      async startPhoneAgent() {
+        return { ok: false, message: '真机代点单仅支持安卓 App（无障碍模式）' };
+      },
+      async stopPhoneAgent() {
+        return { ok: true };
+      },
+      async getPhoneAgentState() {
+        return { active: false, state: 'stopped' };
+      },
+      async openExactAlarmSettings() {},
+      async openAppSettings() {},
+      async scheduleNotification(options) {
+        const fireAt = Date.now() + Math.max(0, options.delaySeconds) * 1000;
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          window.setTimeout(() => {
+            new Notification(options.title, { body: options.body });
+          }, Math.min(options.delaySeconds * 1000, 60_000));
+        }
+        return { scheduled: true, id: options.id, fireAt };
+      },
+      async openDeepLink(options) {
+        if (options.fallbackUrl && options.fallbackUrl.startsWith('http')) {
+          window.open(options.fallbackUrl, '_blank', 'noopener,noreferrer');
+          return { opened: true, usedFallback: true };
+        }
+        window.open(options.url, '_blank', 'noopener,noreferrer');
+        return { opened: true, usedFallback: false };
+      },
+      async consumeNotificationActions() {
+        return { items: [] };
+      },
+      async getRecentSms() {
+        return { items: MOCK_EVENTS.filter((e) => e.source === 'sms') };
+      },
+      async getCapturedEvents() {
+        return { items: MOCK_EVENTS };
+      },
+      async clearCapturedEvents() {},
+      async consumePendingShare() {
+        return { items: [] };
+      },
+      async configureHub() {},
+      async syncContextNow() {
+        return { ok: true, delivered: 0 };
+      },
+      async pollHubNow() {
+        return { delivered: 0 };
+      },
+      async getHubFeed() {
+        return { items: [] };
+      },
+      async clearHubFeed() {},
+      async setSystemBarsTheme() {},
+      async minimizeApp() {
+        return { ok: false };
+      },
+      async getAppInfo() {
+        return {
+          packageName: 'app.xiaocuicheng.assistant',
+          versionName: '1.0.0',
+          versionCode: 1,
+          lastUpdateTime: Date.now(),
+          canInstallPackages: false,
+        };
+      },
+      async openInstallPermissionSettings() {},
+      async downloadAndInstallApk() {
+        return { ok: false, message: '请在安卓 App 中安装更新' };
+      },
+      async listCalendarEvents() {
+        return { items: MOCK_CALENDAR };
+      },
+      async createCalendarEvent(options) {
+        MOCK_CALENDAR.unshift({
+          id: `mock-cal-${Date.now()}`,
+          title: options.title,
+          location: options.location,
+          description: options.description,
+          startMs: options.startMs,
+          endMs: options.endMs,
+        });
+        return { created: true, id: MOCK_CALENDAR[0].id };
+      },
+      async setAlarm() {
+        return { ok: true };
+      },
+      async setTimer() {
+        return { ok: true };
+      },
+      async addListener() {
+        return noopHandle;
+      },
+      async nativeHttpRequest(options) {
+        try {
+          const resp = await fetch(options.url, {
+            method: options.method || 'GET',
+            headers: options.headers,
+            body: options.body,
+            signal: AbortSignal.timeout(options.timeoutMs || 15_000),
+          });
+          const headers: Record<string, string> = {};
+          resp.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
+          return { ok: resp.ok, status: resp.status, headers, text: await resp.text() };
+        } catch (err) {
+          return { ok: false, status: 0, text: '', error: err instanceof Error ? err.message : 'CORS/网络错误' };
+        }
+      },
+      async llmChatStream() {
+        return { started: false };
+      },
+      async llmAbortStream() {
+        return { aborted: true };
+      },
+      async syncProactiveConfig() {
+        return { ok: true };
+      },
+      async syncLocalParcels() {
+        return { ok: true };
+      },
+      async syncLocalReminders() {
+        return { ok: true };
+      },
+      async triggerProactiveScene(options) {
+        return { ok: true, triggered: true, message: `浏览器预览模式已模拟触发：${options.scene}` };
+      },
+      async isIgnoringBatteryOptimizations() {
+        return { ignoring: true };
+      },
+      async openBatteryOptimizationSettings() {},
+    };

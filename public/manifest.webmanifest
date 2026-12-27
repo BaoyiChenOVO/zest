@@ -1,0 +1,17 @@
+{
+  "name": "小脆橙",
+  "short_name": "小脆橙",
+  "description": "零部署纯手机 AI 助手：主动关怀、长期记忆、无障碍代操作与生活 MCP 直连",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FFF9F2",
+  "theme_color": "#F97316",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

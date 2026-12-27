@@ -1,0 +1,189 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  CapturedEvent,
+  InstalledPlugin,
+  CcaSettings,
+  CcaTask,
+  ProactiveReminder,
+  ThemeMode,
+} from '../../types/cca';
+import { buildPluginSrcdoc } from './buildSrcdoc';
+import { handlePluginCall, type PluginChatOptions } from './host';
+
+export interface HostPushEvent {
+  event: string;
+  payload: unknown;
+  targetPluginId?: string;
+}
+
+interface PluginFrameProps {
+  plugin: InstalledPlugin;
+  mode: 'card' | 'page';
+  theme: ThemeMode;
+  settings: CcaSettings;
+  events: CapturedEvent[];
+  installedPlugins?: InstalledPlugin[];
+  reminders?: ProactiveReminder[];
+  tasks?: CcaTask[];
+  onToast: (msg: string) => void;
+  onRefreshInbox?: () => Promise<CapturedEvent[]>;
+  onSendChat?: (prompt: string, opts?: PluginChatOptions) => void;
+  onNavigate?: (target: string) => void;
+  onRefreshReminders?: () => Promise<void>;
+  onRefreshTasks?: () => Promise<void>;
+  subscribeHostEvents?: (listener: (ev: HostPushEvent) => void) => () => void;
+}
+
+const INBOX_EVENTS = new Set(['sms', 'notification', 'captured']);
+
+export const PluginFrame: React.FC<PluginFrameProps> = ({
+  plugin,
+  mode,
+  theme,
+  settings,
+  events,
+  installedPlugins,
+  reminders,
+  tasks,
+  onToast,
+  onRefreshInbox,
+  onSendChat,
+  onNavigate,
+  onRefreshReminders,
+  onRefreshTasks,
+  subscribeHostEvents,
+}) => {
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [height, setHeight] = useState(84);
+
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const eventsRef = useRef(events);
+  eventsRef.current = events;
+  const installedPluginsRef = useRef(installedPlugins);
+  installedPluginsRef.current = installedPlugins;
+  const remindersRef = useRef(reminders);
+  remindersRef.current = reminders;
+  const tasksRef = useRef(tasks);
+  tasksRef.current = tasks;
+  const pluginRef = useRef(plugin);
+  pluginRef.current = plugin;
+  const toastRef = useRef(onToast);
+  toastRef.current = onToast;
+  const refreshInboxRef = useRef(onRefreshInbox);
+  refreshInboxRef.current = onRefreshInbox;
+  const sendChatRef = useRef(onSendChat);
+  sendChatRef.current = onSendChat;
+  const navigateRef = useRef(onNavigate);
+  navigateRef.current = onNavigate;
+  const refreshRemindersRef = useRef(onRefreshReminders);
+  refreshRemindersRef.current = onRefreshReminders;
+  const refreshTasksRef = useRef(onRefreshTasks);
+  refreshTasksRef.current = onRefreshTasks;
+
+  const srcDoc = useMemo(
+    () => buildPluginSrcdoc(plugin, theme, mode),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [plugin.id, plugin.version, plugin.updatedAt, theme, mode]
+  );
+
+  useEffect(() => {
+    if (!subscribeHostEvents) return;
+    return subscribeHostEvents((ev) => {
+      const curPlugin = pluginRef.current;
+      if (ev.targetPluginId && ev.targetPluginId !== curPlugin.id) return;
+      if (INBOX_EVENTS.has(ev.event) && !curPlugin.approvedPermissions.includes('inbox.read')) {
+        return;
+      }
+      const win = iframeRef.current?.contentWindow;
+      if (!win) return;
+      try {
+        win.postMessage({ __cca: 1, type: 'event', event: ev.event, payload: ev.payload }, '*');
+      } catch {
+        // Ignore disposed iframe
+      }
+    });
+  }, [subscribeHostEvents]);
+
+  useEffect(() => {
+    const listener = (ev: MessageEvent) => {
+      const win = iframeRef.current?.contentWindow;
+      if (!win || ev.source !== win) return;
+      const data = ev.data;
+      if (!data || data.__cca !== 1 || typeof data.method !== 'string') return;
+
+      const reply = (payload: { result?: unknown; error?: string }) => {
+        try {
+          win.postMessage({ __cca: 1, id: data.id, ...payload }, '*');
+        } catch {
+          // Ignore disposed iframe
+        }
+      };
+
+      if (data.method === 'resize') {
+        if (mode === 'card') {
+          const next = Number(data.params?.height);
+          if (Number.isFinite(next) && next > 0) {
+            setHeight(Math.max(48, Math.min(640, Math.ceil(next))));
+          }
+        }
+        return;
+      }
+
+      handlePluginCall(
+        pluginRef.current,
+        data.method,
+        (data.params && typeof data.params === 'object' ? data.params : {}) as Record<string, unknown>,
+        {
+          settings: settingsRef.current,
+          events: eventsRef.current,
+          installedPlugins: installedPluginsRef.current,
+          reminders: remindersRef.current,
+          tasks: tasksRef.current,
+          onToast: toastRef.current,
+          onRefreshInbox: refreshInboxRef.current,
+          onSendChat: sendChatRef.current,
+          onNavigate: navigateRef.current,
+          onRefreshReminders: refreshRemindersRef.current,
+          onRefreshTasks: refreshTasksRef.current,
+        }
+      )
+        .then((result) => reply({ result }))
+        .catch((err) =>
+          reply({ error: err instanceof Error ? err.message : String(err) })
+        );
+    };
+
+    window.addEventListener('message', listener);
+    return () => window.removeEventListener('message', listener);
+  }, [mode]);
+
+  return (
+    <iframe
+      ref={iframeRef}
+      title={plugin.name}
+      sandbox="allow-scripts"
+      srcDoc={srcDoc}
+      style={
+        mode === 'card'
+          ? {
+              width: '100%',
+              height: `${height}px`,
+              border: 0,
+              background: 'var(--surface)',
+              colorScheme: theme,
+              display: 'block',
+            }
+          : {
+              width: '100%',
+              height: '100%',
+              flex: 1,
+              border: 0,
+              background: 'var(--bg)',
+              colorScheme: theme,
+              display: 'block',
+            }
+      }
+    />
+  );
+};
