@@ -92,8 +92,8 @@ export function useClawPlugins(
             });
             toasts.push(
               autoApprove
-                ? `星柚 新增了插件「${remote.name}」`
-                : `星柚 新增了插件「${remote.name}」，需要你批准权限`
+                ? `Zest 新增了插件「${remote.name}」`
+                : `Zest 新增了插件「${remote.name}」，需要你批准权限`
             );
           } else if (
             existing.version !== remote.version ||

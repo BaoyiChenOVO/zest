@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'app.zest.assistant',
-  appName: '星柚',
+  appName: 'Zest',
   webDir: 'dist',
   android: {
     allowMixedContent: true,

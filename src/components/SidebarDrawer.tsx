@@ -223,7 +223,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
             }}
           >
             <span className="text-[22px] font-bold tracking-[-0.03em] text-[var(--text)]">
-              星柚
+              Zest
             </span>
             <ChevronDown size={18} className="text-[var(--text)] mt-0.5 shrink-0" />
             <span className="t-meta truncate max-w-[116px] ml-1">{activeModelLabel}</span>
@@ -348,7 +348,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
 
             {clawPlugins.length === 0 && !q && (
               <div className="px-[18px] py-2 text-[13px] text-[var(--text-faint)]">
-                对话里让星柚帮你做个插件
+                对话里让 Zest 帮你做个插件
               </div>
             )}
           </div>

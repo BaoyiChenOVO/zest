@@ -20,7 +20,7 @@ public class CcaNotificationActionReceiver extends BroadcastReceiver {
         String action = intent.getAction();
         int id = intent.getIntExtra(CcaNotificationReceiver.EXTRA_ID, 0);
         String title = intent.getStringExtra(CcaNotificationReceiver.EXTRA_TITLE);
-        if (title == null) title = "星柚提醒";
+        if (title == null) title = "Zest 提醒";
 
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null && id != 0) {

@@ -72,7 +72,7 @@ function buildSystemPrompt(settings: CcaSettings, liveContext?: LivePhoneContext
 
   const actionGuide = [
     '【你是谁】',
-    '- 你是用户的随身生活 AI 搭档「星柚」，直接运行在安卓手机里，所有记忆和定时提醒都在用户手机本地。',
+    '- 你是用户的随身生活 AI 搭档「Zest」，直接运行在安卓手机里，所有记忆和定时提醒都在用户手机本地。',
     '- 说话温暖、自然、松弛、口语化，像靠谱又懂分寸的老朋友；不要像客服念稿，不要输出内部技术词或 JSON 字段名。',
     '',
     '【可执行的手机动作（语言标记必须是 `cca-action`）】',
@@ -337,7 +337,8 @@ async function runSingleStreamTurn(
   abortedRef: { value: boolean },
   onText: (s: string) => void,
   onThink: (s: string) => void,
-  abortHooks: Array<() => void>
+  abortHooks: Array<() => void>,
+  onStep?: (step: ThinkingStep) => void
 ): Promise<{ content: string; toolCalls: RawToolCall[]; error?: string }> {
   const url = normalizeChatCompletionsUrl(cfg.baseUrl);
   const payload: Record<string, unknown> = {
@@ -369,8 +370,32 @@ async function runSingleStreamTurn(
         const parsed = JSON.parse(data);
         const delta = parsed?.choices?.[0]?.delta;
         if (!delta) continue;
-        if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
-          onThink(delta.reasoning_content);
+        const thinkChunk =
+          (typeof delta.reasoning_content === 'string' && delta.reasoning_content) ||
+          (typeof delta.reasoning === 'string' && delta.reasoning) ||
+          (typeof delta.thinking === 'string' && delta.thinking) ||
+          (typeof delta.thought === 'string' && delta.thought) ||
+          '';
+        if (thinkChunk) {
+          onThink(thinkChunk);
+        }
+        if (delta.cca_step && typeof delta.cca_step === 'object' && typeof delta.cca_step.label === 'string') {
+          const stepNow = Date.now();
+          const stepStatus = delta.cca_step.status === 'done' ? 'done' : 'running';
+          onStep?.({
+            id: String(delta.cca_step.id || `step-${stepNow}`),
+            kind:
+              delta.cca_step.kind === 'tool' ||
+              delta.cca_step.kind === 'link' ||
+              delta.cca_step.kind === 'think'
+                ? delta.cca_step.kind
+                : 'status',
+            label: String(delta.cca_step.label),
+            detail: typeof delta.cca_step.detail === 'string' ? delta.cca_step.detail : undefined,
+            status: stepStatus,
+            startedAt: stepNow,
+            ...(stepStatus === 'done' ? { endedAt: stepNow } : {}),
+          });
         }
         if (typeof delta.content === 'string' && delta.content) {
           contentAcc += delta.content;
@@ -477,8 +502,32 @@ export function streamOpenClawChat(
     const tools = liveContext?.mcpTools || [];
     const apiMessages = buildConversationMessages(messages, settings, liveContext, Boolean(cfg.supportsVision));
 
+    const memStore = liveContext?.memoryStore;
+    if (memStore && (memStore.facts.length > 0 || memStore.episodes.length > 0)) {
+      const memNow = Date.now();
+      callbacks.onStep?.({
+        id: 'memory',
+        kind: 'status',
+        label: '已加载本地长期记忆',
+        detail: `${memStore.facts.length} 条记忆`,
+        status: 'done',
+        startedAt: memNow,
+        endedAt: memNow,
+      });
+    }
+
     for (let round = 0; round < 5; round++) {
       if (abortedRef.value) return;
+      const turnStepId = `llm-turn-${round}`;
+      const turnStart = Date.now();
+      callbacks.onStep?.({
+        id: turnStepId,
+        kind: 'think',
+        label: round === 0 ? '正在理解问题并构思回答' : '正在整理工具结果并回复',
+        detail: cfg.model,
+        status: 'running',
+        startedAt: turnStart,
+      });
       const res = await runSingleStreamTurn(
         cfg,
         apiMessages,
@@ -486,8 +535,20 @@ export function streamOpenClawChat(
         abortedRef,
         (text) => splitter.push(text),
         (think) => callbacks.onThinkingDelta?.(think),
-        abortHooks
+        abortHooks,
+        (step) => {
+          if (!abortedRef.value) callbacks.onStep?.(step);
+        }
       );
+      callbacks.onStep?.({
+        id: turnStepId,
+        kind: 'think',
+        label: round === 0 ? '已完成核心思考' : '已完成工具结果分析',
+        detail: cfg.model,
+        status: 'done',
+        startedAt: turnStart,
+        endedAt: Date.now(),
+      });
       if (abortedRef.value) return;
       if (res.error) {
         callbacks.onError(res.error);

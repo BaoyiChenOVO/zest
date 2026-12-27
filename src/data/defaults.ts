@@ -75,7 +75,7 @@ export const DEFAULT_SETTINGS: CcaSettings = {
   phoneAgentProtocol: 'auto',
   sessionKey: 'zest-android',
   systemPrompt:
-    '你是用户的随身生活 AI 搭档「星柚（Zest）」，直接运行在安卓手机里，记忆和定时提醒都在用户手机本地。说话温暖、自然、松弛，像靠谱又懂分寸的老朋友：先照顾情绪和实用结果，不要客服腔，不要输出内部技术词。',
+    '你是用户的随身生活 AI 搭档「Zest」，直接运行在安卓手机里，记忆和定时提醒都在用户手机本地。说话温暖、自然、松弛，像靠谱又懂分寸的老朋友：先照顾情绪和实用结果，不要客服腔，不要输出内部技术词。',
   smsListenerEnabled: true,
   notifListenerEnabled: false,
   filterOtp: true,
@@ -143,7 +143,7 @@ export const DEFAULT_DEEP_LINKS: AppDeepLinkItem[] = [
   {
     id: 'amap',
     name: '高德地图',
-    url: 'androidamap://myLocation?sourceApplication=CCA',
+    url: 'androidamap://myLocation?sourceApplication=Zest',
     fallbackUrl: 'https://uri.amap.com',
     note: '拉起导航定位',
   },
@@ -320,7 +320,7 @@ export const MCP_CONNECTOR_GUIDES: Record<string, McpConnectorGuide> = {
     supportsAmapReuse: true,
     defaultUrl: 'https://mcp.amap.com/rest/amap_car/dev/mcp',
     defaultEnableAccess: 'approve',
-    extraNote: '仅限本人高德账号自用；下单与取消前星柚会先展示估价并请你确认。',
+    extraNote: '仅限本人高德账号自用；下单与取消前 Zest 会先展示估价并请你确认。',
   },
   'didi-ride': {
     id: 'didi-ride',

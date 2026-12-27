@@ -104,7 +104,7 @@
             </intent-filter>
 
             <!-- System Share Sheet (ACTION_SEND text/plain) -->
-            <intent-filter android:label="发送到星柚">
+            <intent-filter android:label="发送到 Zest">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
@@ -140,7 +140,7 @@
         <!-- Notification Listener Service -->
         <service
             android:name=".CcaNotificationListenerService"
-            android:label="星柚通知联动"
+            android:label="Zest 通知联动"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
             android:exported="true">
             <intent-filter>
@@ -151,7 +151,7 @@
         <!-- Phone Agent: Accessibility GUI Order Service -->
         <service
             android:name=".CcaAccessibilityService"
-            android:label="星柚代操作助手"
+            android:label="Zest 代操作助手"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
             android:exported="true">
             <intent-filter>

@@ -55,7 +55,7 @@ export const CompanionOrb: React.FC<CompanionOrbProps> = ({
   calm = false,
   interactive = false,
   onPoke,
-  ariaLabel = '星柚灵动陪伴球',
+  ariaLabel = 'Zest 灵动陪伴球',
   className = '',
 }) => {
   const face = showFace ? (

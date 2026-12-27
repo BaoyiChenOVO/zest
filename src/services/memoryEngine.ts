@@ -21,11 +21,13 @@ export const MEMORY_CATEGORY_LABELS: Record<MemoryCategory, string> = {
   other: '其他记忆',
 };
 
+const DEFAULT_SOUL_PERSONA = '温暖、松弛、口语化的随身伙伴「Zest」，像靠谱老朋友一样先照顾情绪和实用结果。';
+
 export function createEmptyMemoryStore(): LocalMemoryStore {
   return {
     version: 1,
     userProfile: '',
-    soulPersona: '温暖、松弛、口语化的随身伙伴「星柚」，像靠谱老朋友一样先照顾情绪和实用结果。',
+    soulPersona: DEFAULT_SOUL_PERSONA,
     facts: [],
     episodes: [],
     updatedAt: Date.now(),
@@ -37,10 +39,12 @@ export function loadMemoryStore(): LocalMemoryStore {
     const raw = localStorage.getItem(MEMORY_STORAGE_KEY);
     if (!raw) return createEmptyMemoryStore();
     const parsed = JSON.parse(raw) as Partial<LocalMemoryStore>;
+    const rawSoul = typeof parsed.soulPersona === 'string' ? parsed.soulPersona : DEFAULT_SOUL_PERSONA;
+    const soulPersona = /「小脆橙」|「星柚」/.test(rawSoul) ? DEFAULT_SOUL_PERSONA : rawSoul;
     return {
       version: 1,
       userProfile: typeof parsed.userProfile === 'string' ? parsed.userProfile : '',
-      soulPersona: typeof parsed.soulPersona === 'string' ? parsed.soulPersona : createEmptyMemoryStore().soulPersona,
+      soulPersona,
       facts: Array.isArray(parsed.facts) ? parsed.facts.slice(0, MAX_FACTS) : [],
       episodes: Array.isArray(parsed.episodes) ? parsed.episodes.slice(0, MAX_EPISODES) : [],
       updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
@@ -303,7 +307,7 @@ export function buildMemoryPromptSection(store: LocalMemoryStore, userQuery = ''
       used += line.length + 1;
     }
     if (factLines.length > 0) {
-      chunks.push(`【星柚记住的长期事实】\n${factLines.join('\n')}`);
+      chunks.push(`【Zest 记住的长期事实】\n${factLines.join('\n')}`);
     }
   }
 

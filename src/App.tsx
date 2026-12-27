@@ -21,7 +21,7 @@ import {
   STORAGE_KEYS,
   mergeCloudConnectors,
 } from './data/defaults';
-import { parseCcaActions, streamOpenClawChat } from './services/openclaw';
+import { parseCcaActions, streamOpenClawChat, stripIncompleteActionFence } from './services/openclaw';
 import { discoverEnabledMcpTools } from './services/mcpClient';
 import {
   appendEpisodeSummary,
@@ -285,7 +285,7 @@ export function App() {
     if (!merged.baseUrl?.trim() && DEFAULT_SETTINGS.baseUrl) merged.baseUrl = DEFAULT_SETTINGS.baseUrl;
     if (!merged.hubUrl?.trim() && DEFAULT_SETTINGS.hubUrl) merged.hubUrl = DEFAULT_SETTINGS.hubUrl;
     if (!merged.token?.trim() && DEFAULT_SETTINGS.token) merged.token = DEFAULT_SETTINGS.token;
-    if (!saved.systemPrompt) {
+    if (!saved.systemPrompt || /^你是用户的随身生活 AI 搭档「(?:小脆橙|星柚)/.test(saved.systemPrompt)) {
       merged.systemPrompt = DEFAULT_SETTINGS.systemPrompt;
     }
     if (saved.proactiveCalendarReminders === undefined) merged.proactiveCalendarReminders = true;
@@ -1155,7 +1155,7 @@ export function App() {
       initialSteps.push({
         id: 'upload',
         kind: 'status',
-        label: '上传附件中',
+        label: '正在读取附件…',
         status: 'running',
         startedAt: now,
       });
@@ -1164,7 +1164,7 @@ export function App() {
       initialSteps.push({
         id: 'links',
         kind: 'link',
-        label: '读取链接内容',
+        label: '正在读取网页链接…',
         status: 'running',
         startedAt: now,
       });
@@ -1174,15 +1174,6 @@ export function App() {
         id: 'amap',
         kind: 'tool',
         label: '正在查询高德地图…',
-        status: 'running',
-        startedAt: now,
-      });
-    }
-    if (needsConnCtx) {
-      initialSteps.push({
-        id: 'connectors',
-        kind: 'tool',
-        label: '正在查询连接器实时信息…',
         status: 'running',
         startedAt: now,
       });
@@ -1292,6 +1283,8 @@ export function App() {
       let acc = '';
       let accThinking = '';
       let thinkingClosed = false;
+      let lastActionProgressLen = -1;
+      let lastActionClosed = false;
 
       const finalUserMsg: ChatMessage = uploadedAttachments
         ? { ...userMsg, attachments: uploadedAttachments }
@@ -1322,7 +1315,34 @@ export function App() {
           onDelta: (chunk) => {
             if (cancelled) return;
             acc += chunk;
-            const shouldCloseThinking = !thinkingClosed && acc.trim().length > 0;
+            const visibleText = stripIncompleteActionFence(acc);
+            const openFenceIdx = acc.lastIndexOf('```cca-action');
+            if (openFenceIdx !== -1) {
+              const closeFenceIdx = acc.indexOf('```', openFenceIdx + 13);
+              const fenceBody = acc.slice(openFenceIdx + 13);
+              const isPlugin = /"type"\s*:\s*"plugin_save"/.test(fenceBody);
+              if (closeFenceIdx === -1) {
+                if (lastActionProgressLen === -1 || fenceBody.length - lastActionProgressLen >= 120) {
+                  lastActionProgressLen = fenceBody.length;
+                  upsertStep({
+                    id: 'action-build',
+                    kind: 'tool',
+                    label: isPlugin ? '正在编写本地微应用代码' : '正在准备手机动作指令',
+                    detail: `已生成 ${fenceBody.length} 字符`,
+                    status: 'running',
+                  });
+                }
+              } else if (!lastActionClosed) {
+                lastActionClosed = true;
+                upsertStep({
+                  id: 'action-build',
+                  kind: 'tool',
+                  label: isPlugin ? '微应用代码已生成' : '手机动作指令已就绪',
+                  status: 'done',
+                });
+              }
+            }
+            const shouldCloseThinking = !thinkingClosed && visibleText.trim().length > 0;
             if (shouldCloseThinking) thinkingClosed = true;
             const closeAt = Date.now();
             updateActiveThread((prev) =>
@@ -1636,7 +1656,14 @@ export function App() {
           upsertStep({ id: 'upload', kind: 'status', label: `已接收 ${finalAttachments.length} 个附件`, status: 'done' });
         } else {
           finalAttachments = rawAttachments;
-          upsertStep({ id: 'upload', kind: 'status', label: '附件仅本地发送', status: 'done' });
+          const imgCount = rawAttachments.filter((a) => a.kind === 'image').length;
+          upsertStep({
+            id: 'upload',
+            kind: 'status',
+            label: imgCount > 0 ? `已读取 ${imgCount} 张图片` : `已读取 ${rawAttachments.length} 个附件`,
+            detail: '将直传模型分析',
+            status: 'done',
+          });
         }
       }
 
@@ -1720,20 +1747,38 @@ export function App() {
               label: `已同步 ${res.sections.map((s) => s.title).join(' / ')}`,
               status: 'done',
             });
-          } else {
-            upsertStep({ id: 'connectors', kind: 'tool', label: '已完成连接器检查', status: 'done' });
           }
         } catch {
           if (cancelled) return;
-          upsertStep({ id: 'connectors', kind: 'tool', label: '连接器暂不可用', status: 'done' });
         }
       }
 
       let mcpTools: Awaited<ReturnType<typeof discoverEnabledMcpTools>> = [];
       if (activeMcpServices.length > 0) {
+        upsertStep({
+          id: 'mcp-init',
+          kind: 'tool',
+          label: '正在连接直连 MCP 工具…',
+          status: 'running',
+        });
         try {
           mcpTools = await discoverEnabledMcpTools(cloudConnectorsRef.current);
-        } catch {}
+          if (cancelled) return;
+          upsertStep({
+            id: 'mcp-init',
+            kind: 'tool',
+            label: mcpTools.length > 0 ? `已就绪 ${mcpTools.length} 个直连工具` : '直连 MCP 暂不可用',
+            status: 'done',
+          });
+        } catch {
+          if (cancelled) return;
+          upsertStep({
+            id: 'mcp-init',
+            kind: 'tool',
+            label: '直连 MCP 暂不可用',
+            status: 'done',
+          });
+        }
       }
 
       startChatStream(finalLinks, finalAttachments, finalAmap, finalLocation, finalNowPlaying, finalConnSections, mcpTools);
@@ -2199,8 +2244,8 @@ export function App() {
   const companionFace = settings.companionFace ?? true;
   const companionStatusLabel = isMainStreaming
     ? isWaitingFirstToken
-      ? 'CCA 思考中…'
-      : 'CCA 回复中…'
+      ? 'Zest 思考中…'
+      : 'Zest 回复中…'
     : activeTaskCount > 0
       ? `${activeTaskCount} 个目标运行中`
       : '';
@@ -2324,7 +2369,7 @@ export function App() {
                   calm={globalCompanionMood === 'idle'}
                 />
                 <span className="font-semibold text-[15px] text-[var(--text)] truncate">
-                  CCA
+                  Zest
                 </span>
                 {globalCompanionMood !== 'idle' && (
                   <span className="px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[10.5px] font-medium shrink-0">

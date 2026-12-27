@@ -329,7 +329,7 @@ public final class DirectPhoneAgentEngine {
                 ? "视觉标号（SoM）：截图上已用彩色边框和数字角标 #1 #2 ... 标出可交互控件（含纯图标 × / + / 购物车）。点击列表控件优先返回 nodeId（也可附带 x,y）以确保精确命中；未在列表中才用 0..1000 坐标。"
                 : "控件编号：下方列表带 #1 #2 ... 及 0..1000 坐标，命中列表时优先返回 nodeId，否则直接按截图坐标返回 (x,y)。";
             sysPrompt = String.join("\n",
-                "你是安卓 GUI 代操作助手「星柚」。根据截图和控件先简短思考（thought≤40字），再输出纯 JSON 动作（无 markdown）。",
+                "你是安卓 GUI 代操作助手「Zest」。根据截图和控件先简短思考（thought≤40字），再输出纯 JSON 动作（无 markdown）。",
                 somGuide, taskGoalLine, redLine,
                 "提速原则：屏上有可点目标就立刻操作，绝不随意 wait（仅白屏/加载中才 wait）；若系统弹出「允许打开应用」则返回 wait。",
                 "同屏连点：同一弹窗多个安全选项可用 {\"thought\":\"...\",\"actions\":[{...},{...},{...}],\"statusText\":\"...\"} 最多3步一次完成。",

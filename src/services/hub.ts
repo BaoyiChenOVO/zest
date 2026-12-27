@@ -533,7 +533,7 @@ export async function fetchMemory(_settings: HubConn): Promise<{ files: MemoryFi
       user: store.userProfile,
       memory: formatFactsAsMarkdown(),
       soul: store.soulPersona,
-      identity: '星柚（Zest）· 零部署纯手机 AI 助手',
+      identity: 'Zest · 零部署纯手机 AI 助手',
     },
   };
 }

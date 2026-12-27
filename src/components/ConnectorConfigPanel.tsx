@@ -456,7 +456,7 @@ export const ConnectorConfigPanel: React.FC<ConnectorConfigPanelProps> = ({
 
         {mcpGuide.examplePrompts.length > 0 && (
           <div className="text-[11.5px] text-[var(--text-faint)] leading-relaxed">
-            开启后直接和星柚说：{mcpGuide.examplePrompts.map((p) => `「${p}」`).join('、')}
+            开启后直接和 Zest 说：{mcpGuide.examplePrompts.map((p) => `「${p}」`).join('、')}
           </div>
         )}
       </div>

@@ -706,7 +706,7 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
                 )}
               </div>
               <div className="text-[12px] text-[var(--text-faint)] px-1 mt-0.5 mb-2.5">
-                按类别配置个人授权 Key / Token，开启后直接和星柚对话即可调用
+                按类别配置个人授权 Key / Token，开启后直接和 Zest 对话即可调用
               </div>
 
               {(() => {

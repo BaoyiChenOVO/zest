@@ -1,6 +1,6 @@
 {
-  "name": "星柚 · Zest",
-  "short_name": "星柚",
+  "name": "Zest",
+  "short_name": "Zest",
   "description": "零部署纯手机 AI 助手：主动关怀、长期记忆、无障碍代操作与生活 MCP 直连",
   "start_url": "/",
   "display": "standalone",

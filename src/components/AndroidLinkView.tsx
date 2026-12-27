@@ -148,7 +148,7 @@ export const AndroidLinkView: React.FC<AndroidLinkViewProps> = ({
     const [hh, mm] = alarmTime.split(':').map((n) => parseInt(n, 10));
     if (Number.isNaN(hh) || Number.isNaN(mm)) return;
     try {
-      await ccaBridge.setAlarm({ hour: hh, minute: mm, message: alarmMsg.trim() || '星柚闹钟' });
+      await ccaBridge.setAlarm({ hour: hh, minute: mm, message: alarmMsg.trim() || 'Zest 闹钟' });
       onToast(`已拉起 ${alarmTime} 系统闹钟`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : '拉起闹钟失败');
@@ -161,7 +161,7 @@ export const AndroidLinkView: React.FC<AndroidLinkViewProps> = ({
     try {
       await ccaBridge.setTimer({
         seconds: Math.round(mins * 60),
-        message: timerMsg.trim() || '星柚倒计时',
+        message: timerMsg.trim() || 'Zest 倒计时',
       });
       onToast(`已启动 ${mins} 分钟倒计时`);
     } catch (err) {
@@ -498,7 +498,7 @@ export const AndroidLinkView: React.FC<AndroidLinkViewProps> = ({
           <div className="cca-section pt-1">
             <h2 className="t-heading m-0 mb-1.5">系统「分享」菜单接入</h2>
             <p className="t-meta mt-0 mb-3">
-              在小红书、淘宝、微信、浏览器里点击「分享 → 星柚」，内容会直接进入你的助手。
+              在小红书、淘宝、微信、浏览器里点击「分享 → Zest 」，内容会直接进入你的助手。
             </p>
             <SwitchRow
               label="收到分享后自动发给助手"

@@ -350,7 +350,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
           )}
 
           {activePlans.length === 0 ? (
-            <div className="t-meta py-3 text-center">暂时没有计划，直接和星柚说或点 + 记下来</div>
+            <div className="t-meta py-3 text-center">暂时没有计划，直接和 Zest 说或点 + 记下来</div>
           ) : (
             <div className="flex flex-col divide-y divide-[var(--border)]">
               {visibleActivePlans.map((plan) => (

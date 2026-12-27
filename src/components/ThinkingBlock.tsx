@@ -62,6 +62,22 @@ function extractLatestThoughtHeadline(text: string): string | null {
   return latest;
 }
 
+const GeminiSparkle: React.FC<{ active?: boolean }> = ({ active }) => (
+  <svg
+    width="14"
+    height="14"
+    viewBox="0 0 24 24"
+    fill="none"
+    aria-hidden="true"
+    className={`cca-gemini-sparkle ${active ? 'is-active' : ''}`}
+  >
+    <path
+      d="M12 2C12.35 7.45 16.55 11.65 22 12C16.55 12.35 12.35 16.55 12 22C11.65 16.55 7.45 12.35 2 12C7.45 11.65 11.65 7.45 12 2Z"
+      fill="currentColor"
+    />
+  </svg>
+);
+
 export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
   thinking,
   steps,
@@ -200,18 +216,20 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
     if (activeStep?.label) return activeStep.label;
     if (extractedHeadline) return extractedHeadline;
     if (statusHint) return statusHint;
-    if (elapsedMs >= 3500 && !hasThinkingText && !hasSteps) return '梳理思路中';
-    return '正在思考';
+    if (elapsedMs >= 25000) return '内容较丰富，持续生成中…';
+    if (elapsedMs >= 12000) return '正在深入构思细节…';
+    if (elapsedMs >= 4000) return '正在梳理思路与方案…';
+    return '正在理解你的需求…';
   })();
 
   const doneLabel = (() => {
     if (interrupted) {
       return secLabel ? `已打断 · 思考 ${secLabel}` : '已打断';
     }
-    if (hasSteps) {
-      return secLabel ? `已思考 ${secLabel} · ${stepList.length} 步` : `已完成 ${stepList.length} 步`;
+    if (expanded) {
+      return secLabel ? `隐藏思路 · ${secLabel}` : '隐藏思路';
     }
-    return secLabel ? `已思考 ${secLabel}` : '已思考';
+    return secLabel ? `显示思路 · ${secLabel}` : '显示思路';
   })();
 
   const headerLabel = isActivelyThinking ? liveHeadline : doneLabel;
@@ -254,6 +272,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
       >
         <div className="cca-gemini-trigger is-passive" role="status">
           <span className="cca-gemini-trigger-lead">
+            <GeminiSparkle active={false} />
             <span className="cca-gemini-label">{headerLabel}</span>
           </span>
         </div>
@@ -276,9 +295,10 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
         className="cca-gemini-trigger"
       >
         <span className="cca-gemini-trigger-lead">
+          <GeminiSparkle active={isActivelyThinking} />
           <span className="cca-gemini-label-wrap">
             <span
-              key={isActivelyThinking ? liveHeadline : 'done'}
+              key={isActivelyThinking ? liveHeadline : (expanded ? 'hide' : 'show')}
               className={`cca-gemini-label ${
                 isActivelyThinking
                   ? 'cca-think-shimmer cca-think-headline-swap'
@@ -293,18 +313,13 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
             className={`cca-gemini-chevron ${expanded ? 'is-open' : ''}`}
             aria-hidden="true"
           />
-        </span>
-
-        <span className="cca-gemini-trigger-meta">
           {isActivelyThinking && secLabel ? (
-            <span className="text-[11.5px] text-[var(--text-faint)] tabular">{secLabel}</span>
-          ) : !isActivelyThinking && hasDetails ? (
-            <span className="cca-gemini-hint">{expanded ? '收起' : '展开'}</span>
+            <span className="cca-gemini-elapsed tabular">{secLabel}</span>
           ) : null}
         </span>
       </button>
 
-      {/* Smooth collapsible live preview strip while actively thinking & collapsed */}
+      {/* Smooth collapsible Gemini Web-style vertical live progress rail */}
       <div
         className="cca-accordion cca-gemini-accordion"
         data-open={showPreview ? 'true' : 'false'}
@@ -317,29 +332,53 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
             aria-live="polite"
             onClick={handleToggle}
           >
-            {hasSteps && (
-              <div className="flex flex-wrap gap-1.5 mb-1.5">
-                {stepList.slice(-3).map((s) => (
-                  <span key={s.id} className="cca-think-step-chip" data-status={s.status}>
-                    {s.status === 'running' ? (
-                      <span className="cca-gemini-step-dot" aria-hidden="true" />
-                    ) : s.status === 'interrupted' ? (
-                      <XCircle size={10} className="shrink-0" />
-                    ) : (
-                      <Check size={10} className="shrink-0" />
-                    )}
-                    <span className="truncate max-w-[150px]">{s.label}</span>
-                  </span>
-                ))}
-              </div>
-            )}
-            {trimmedDisplayed ? (
-              <div ref={tickerRef} className="cca-gemini-ticker">
-                {trimmedDisplayed}
-              </div>
-            ) : !hasSteps ? (
-              <div className="cca-gemini-preview-hint">正在理清思路…</div>
-            ) : null}
+            <div className="cca-gemini-live-rail">
+              {hasSteps && (
+                <div className="cca-gemini-steps cca-gemini-steps-live">
+                  {stepList.slice(-4).map((s) => {
+                    const stepDur =
+                      typeof s.endedAt === 'number' && s.endedAt > s.startedAt
+                        ? formatSeconds(s.endedAt - s.startedAt)
+                        : '';
+                    return (
+                      <div key={s.id} className="cca-gemini-step-row" data-status={s.status}>
+                        <span className="cca-gemini-step-node" aria-hidden="true">
+                          {s.status === 'running' ? (
+                            <span className="cca-gemini-step-dot" />
+                          ) : s.status === 'interrupted' ? (
+                            <XCircle size={11} className="text-[var(--text-faint)]" />
+                          ) : (
+                            <Check size={10.5} className="text-[var(--ok)]" strokeWidth={2.6} />
+                          )}
+                        </span>
+                        <span className="min-w-0 flex-1 flex items-baseline gap-1.5">
+                          <span className={`truncate ${s.status === 'running' ? 'text-[var(--text)] font-medium' : 'text-[var(--text-muted)]'}`}>
+                            {s.label}
+                          </span>
+                          {s.detail && (
+                            <span className="text-[var(--text-faint)] truncate text-[11px]">
+                              {s.detail}
+                            </span>
+                          )}
+                        </span>
+                        {stepDur && (
+                          <span className="text-[11px] text-[var(--text-faint)] tabular shrink-0">
+                            {stepDur}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {trimmedDisplayed ? (
+                <div ref={tickerRef} className="cca-gemini-ticker">
+                  {trimmedDisplayed}
+                </div>
+              ) : !hasSteps ? (
+                <div className="cca-gemini-preview-hint">正在分析上下文并组织思路…</div>
+              ) : null}
+            </div>
           </div>
         </div>
       </div>

@@ -1,8 +1,8 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">星柚</string>
-    <string name="title_activity_main">星柚</string>
+    <string name="app_name">Zest</string>
+    <string name="title_activity_main">Zest</string>
     <string name="package_name">app.zest.assistant</string>
     <string name="custom_url_scheme">app.zest.assistant</string>
-    <string name="cca_accessibility_desc">用于在你主动确认后，由星柚代为在手机 App 或微信小程序中选门店与商品，到达结算/付款/呼叫确认页自动停下交由你亲自操作。</string>
+    <string name="cca_accessibility_desc">用于在你主动确认后，由 Zest 代为在手机 App 或微信小程序中选门店与商品，到达结算/付款/呼叫确认页自动停下交由你亲自操作。</string>
 </resources>

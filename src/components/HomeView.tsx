@@ -261,7 +261,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     ? '输入后台任务目标…'
     : isStreaming
       ? '输入内容可随时插话…'
-      : '发消息给星柚...';
+      : '发消息给 Zest...';
 
   return (
     <div className="flex flex-col h-full min-h-0 relative">
@@ -322,7 +322,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   onSendMessage(`总结并处理这段分享内容：\n${text}`);
                 }}
               >
-                让星柚处理
+                让 Zest 处理
               </button>
               <button
                 type="button"
@@ -348,9 +348,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
               showFace={showFace}
               interactive
               onPoke={handlePoke}
-              ariaLabel="戳一戳星柚"
+              ariaLabel="戳一戳 Zest"
             />
-            <div className="cca-name-pill -mt-3.5 z-[1]">星柚</div>
+            <div className="cca-name-pill -mt-3.5 z-[1]">Zest</div>
             <button
               type="button"
               onClick={handlePoke}

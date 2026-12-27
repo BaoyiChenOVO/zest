@@ -550,7 +550,7 @@ const PickupCard: React.FC<{
 
       <div className={`flex flex-col ${expanded ? 'cca-expand-enter' : ''}`}>
         {!hasRows && (
-          <div className="t-meta py-3 text-center">暂时没有待取包裹，和星柚说或点 + 添加</div>
+          <div className="t-meta py-3 text-center">暂时没有待取包裹，和 Zest 说或点 + 添加</div>
         )}
         {visible.map(({ ev, code, carrier, station, deadline, kind, label, isFromChat }) => {
           const metaParts = [label, carrier, station]
