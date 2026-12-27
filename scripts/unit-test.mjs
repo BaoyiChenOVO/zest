@@ -357,10 +357,28 @@ async function main() {
     const pluginSecBody = pluginSecMatch[0].replace(/export async function fetchPluginData$/, '');
     const hubSliceTmp = path.join(tmpDir, 'src/services/hub.mjs');
     const hubSliceTranspiled = ts.transpileModule(
-      `const KEYS = { plugins: 'xcc.local.plugins' };
-       const STORAGE_KEYS = { dismissedPlugins: 'cca.plugins.claw.dismissed.v1' };
+      `const KEYS = { plugins: 'xcc.local.plugins', reminders: 'xcc.local.reminders', plans: 'xcc.local.plans', shipments: 'xcc.local.shipments' };
+       const STORAGE_KEYS = { dismissedPlugins: 'cca.plugins.claw.dismissed.v1', installedPlugins: 'cca.plugins.claw.installed.v1' };
        function readStore(k, f) { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : f; } catch { return f; } }
        function writeStore(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
+       function dispatchBusEvent() {}
+       export async function addShipment() { return { ok: true, item: { id: 's-1', trackingNo: 'T1' } }; }
+       export async function completePlanByTitle() { return { ok: true }; }
+       export async function completeReminder() { return { ok: true }; }
+       export async function createPlan() { return { ok: true, item: { id: 'p-1', title: 'demo' } }; }
+       export async function deletePlanByMatch() { return { ok: true }; }
+       export async function deleteReminder() { return { ok: true }; }
+       export async function fetchPlans() { return { items: [], plans: [] }; }
+       export async function fetchPluginData() { return { ok: true, data: {}, updatedAt: 0 }; }
+       export async function fetchProactiveConfig() { return { config: {} }; }
+       export async function fetchReminders() { return { items: [], reminders: [] }; }
+       export async function fetchShipments() { return { items: [], shipments: [] }; }
+       export async function markPickupCollectedHub() { return { ok: true }; }
+       export async function saveBriefingConfig() { return { ok: true }; }
+       export async function savePluginData() { return { ok: true, updatedAt: 0 }; }
+       export async function saveProactiveConfig() { return { ok: true }; }
+       export async function updatePlan() { return { ok: true }; }
+       export async function upsertReminderByTitle() { return { ok: true, updated: false, item: { id: 'r-1', title: 'demo', dueAt: Date.now() } }; }
        ${pluginSecBody}`,
       { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }
     );
@@ -402,24 +420,84 @@ async function main() {
     });
     assert.equal(saved2[0].version, '1.0.1', 're-saving same version must auto-bump patch version');
 
+    // Stub defaults, capabilityBus, actions, ledger for builtinTools transpile
+    const defaultsStub = path.join(tmpDir, 'src/data/defaults.mjs');
+    await fs.mkdir(path.dirname(defaultsStub), { recursive: true });
+    await fs.writeFile(
+      defaultsStub,
+      `export const DEFAULT_PROACTIVE_CONFIG = {}; export const STORAGE_KEYS = { installedPlugins: 'cca.plugins.claw.installed.v1', dismissedPlugins: 'cca.plugins.claw.dismissed.v1' };\n`,
+      'utf8'
+    );
+    const busPath = await transpileModule('src/plugins/runtime/capabilityBus.ts', tmpDir);
+    const ledgerStubForBt = path.join(tmpDir, 'src/services/ledger-bt-stub.mjs');
+    await fs.writeFile(
+      ledgerStubForBt,
+      `export const LEDGER_CATEGORIES = ['餐饮','交通出行','购物','日用百货','娱乐休闲','住房水电','医疗健康','学习办公','人情转账','其他'];
+       export async function addLedgerEntry() { return { ok: true, entry: { id: 'l-1', direction: 'expense', amount: 10, merchant: 'test', category: '餐饮' } }; }
+       export async function deleteLedgerEntry() { return true; }\n`,
+      'utf8'
+    );
+    const actionsStubForBt = path.join(tmpDir, 'src/services/actions-bt-stub.mjs');
+    await fs.writeFile(
+      actionsStubForBt,
+      `export function aggregateActivePickups() { return []; }\n`,
+      'utf8'
+    );
+
     const btPath = await transpileModule('src/services/builtinTools.ts', tmpDir, [
+      ["'../bridge/ccaBridge'", "'../bridge/ccaBridge.mjs'"],
+      ["'../data/defaults'", "'../data/defaults.mjs'"],
+      ["'../plugins/runtime/capabilityBus'", "'../plugins/runtime/capabilityBus.mjs'"],
+      ["'./actions'", "'./actions-bt-stub.mjs'"],
       ["'./connectors/linkReader'", "'./connectors/linkReader.mjs'"],
       ["'./connectors/webSearch'", "'./connectors/webSearch.mjs'"],
       ["'./hub'", "'./hub.mjs'"],
+      ["'./ledger'", "'./ledger-bt-stub.mjs'"],
+      ["'./memoryEngine'", "'./memoryEngine.mjs'"],
     ]);
     const bt = await import(pathToFileURL(btPath).href);
     const bTools = bt.getEnabledBuiltinTools([{ id: 'web-search', name: '联网搜索', category: '生活服务', access: 'auto', config: {} }]);
-    assert.equal(bTools.length, 6);
-    assert.ok(bTools.some((t) => t.toolName === 'zest_web_search'));
-    assert.ok(bTools.some((t) => t.toolName === 'zest_read_webpage'));
-    assert.ok(bTools.some((t) => t.toolName === 'zest_ledger_query'));
-    assert.ok(bTools.some((t) => t.toolName === 'zest_plugin_list'));
-    assert.ok(bTools.some((t) => t.toolName === 'zest_plugin_save'));
-    assert.ok(bTools.some((t) => t.toolName === 'zest_plugin_delete'));
+    assert.ok(bTools.length >= 25, `expected full builtin tool suite (>=25), got ${bTools.length}`);
+    for (const reqTool of [
+      'zest_web_search',
+      'zest_read_webpage',
+      'zest_ledger_query',
+      'zest_ledger_add',
+      'zest_ledger_delete',
+      'zest_reminder_list',
+      'zest_reminder_upsert',
+      'zest_reminder_complete',
+      'zest_reminder_delete',
+      'zest_plan_list',
+      'zest_plan_upsert',
+      'zest_pickup_list',
+      'zest_pickup_mark_collected',
+      'zest_plugin_list',
+      'zest_plugin_get',
+      'zest_plugin_save',
+      'zest_plugin_delete',
+      'zest_plugin_data_get',
+      'zest_plugin_data_set',
+    ]) {
+      assert.ok(bTools.some((t) => t.toolName === reqTool), `missing builtin tool ${reqTool}`);
+    }
+
+    // Real capabilityBus pub/sub & core capability registry tests
+    const bus = await import(pathToFileURL(busPath).href);
+    assert.ok(bus.listCapabilities().length >= 10, 'capabilityBus must register core capabilities');
+    const seenBus = [];
+    const unsubExact = bus.subscribeBusEvent('reminders.changed', (ev) => seenBus.push(`exact:${ev.topic}`));
+    const unsubWild = bus.subscribeBusEvent('reminders.*', (ev) => seenBus.push(`wild:${ev.topic}`));
+    bus.dispatchBusEvent('reminders.changed', { id: 'r1' }, 'test');
+    assert.deepEqual(seenBus, ['exact:reminders.changed', 'wild:reminders.changed']);
+    unsubExact();
+    unsubWild();
+    bus.dispatchBusEvent('reminders.changed', { id: 'r2' }, 'test');
+    assert.equal(seenBus.length, 2, 'unsubscribed listeners must stop firing');
 
     // Real parseCcaActions hardening tests (sliced from src/services/directLlm.ts)
     const directSrc = await fs.readFile(path.join(root, 'src/services/directLlm.ts'), 'utf8');
-    const parseSecMatch = directSrc.match(/function repairLlmJson[\s\S]*?return \{ cleanText, actions \};\n\}/);
+    const parseSecMatch = directSrc.match(/export const VALID_CCA_ACTION_TYPES[\s\S]*?return \{ cleanText, actions, \.\.\.\(hadNotice \? \{ hadLengthNotice: true \} : \{\}\) \};\n\}/);
     assert.ok(parseSecMatch, 'parseCcaActions hardened helpers must exist in directLlm.ts');
     const parseTmp = path.join(tmpDir, 'parse-actions.mjs');
     const parseTranspiled = ts.transpileModule(parseSecMatch[0], {
@@ -445,6 +523,85 @@ async function main() {
     assert.equal(pC.cleanText, '试试看');
     assert.equal(pC.actions.length, 1);
     assert.equal(pC.actions[0].id, 'demo-c');
+
+    // (d) ```json fenced valid Zest action (OpenClaw style) MUST be parsed & stripped
+    const pD = parserMod.parseCcaActions('明白，今晚 23:00。\n```json\n{"type":"remind_track","title":"拿快递","dueAt":"2026-12-27T23:00:00+08:00"}\n```');
+    assert.equal(pD.cleanText, '明白，今晚 23:00。');
+    assert.equal(pD.actions.length, 1);
+    assert.equal(pD.actions[0].type, 'remind_track');
+
+    // (e) Ordinary ```json code block MUST NOT be stripped
+    const normalJsonSample = '参考配置：\n```json\n{"name":"demo","type":"module"}\n```';
+    const pE = parserMod.parseCcaActions(normalJsonSample);
+    assert.equal(pE.actions.length, 0);
+    assert.ok(pE.cleanText.includes('"type":"module"'), 'ordinary JSON code examples must remain intact');
+
+    // (f) stripIncompleteActionFence hides partial Zest action json but leaves normal json alone
+    assert.equal(parserMod.stripIncompleteActionFence('记下来\n```json\n{"type":"remind_update","title":"拿'), '记下来');
+    assert.equal(parserMod.stripIncompleteActionFence('看这个\n```json\n{"type":"module","name":"a'), '看这个\n```json\n{"type":"module","name":"a');
+
+    // (g) stripLengthLimitNotice removes OpenClaw English truncation warning
+    const lenRes = parserMod.stripLengthLimitNotice('夜深了，早点睡。\n\n⚠️ This reply is incomplete because it reached the length limit. Ask the assistant to continue.');
+    assert.equal(lenRes.hadNotice, true);
+    assert.equal(lenRes.text, '夜深了，早点睡。');
+
+    // (h) Real hub reminder & plan CRUD (sliced from src/services/hub.ts)
+    const remSecMatch = hubSrc.match(/function findReminderIndex[\s\S]*?export async function deleteReminder[\s\S]*?\n\}/);
+    assert.ok(remSecMatch, 'reminder CRUD helpers must exist in hub.ts');
+    const remTmp = path.join(tmpDir, 'rem-crud.mjs');
+    const remTranspiled = ts.transpileModule(
+      `const KEYS = { reminders: 'xcc.local.reminders' };
+       function readStore(k, f) { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : f; } catch { return f; } }
+       function writeStore(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
+       function syncRemindersNative() {}
+       function dispatchBusEvent() {}
+       async function createReminder(_s, input) {
+         const list = readStore(KEYS.reminders, []);
+         const item = { ...input, id: 'rem-' + Date.now() + '-' + list.length, status: 'active', createdAt: Date.now(), updatedAt: Date.now() };
+         writeStore(KEYS.reminders, [item, ...list]);
+         return { ok: true, item };
+       }
+       ${remSecMatch[0]}`,
+      { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }
+    );
+    await fs.writeFile(remTmp, remTranspiled.outputText, 'utf8');
+    const remMod = await import(pathToFileURL(remTmp).href);
+    localStorage.removeItem('xcc.local.reminders');
+    const u1 = await remMod.upsertReminderByTitle({}, { title: '拿快递', dueAt: 1000, leadMinutes: [15], source: 'chat' });
+    assert.equal(u1.updated, false);
+    const u2 = await remMod.upsertReminderByTitle({}, { title: '拿快递', dueAt: 2000, leadMinutes: [15], source: 'chat', note: '今晚' });
+    assert.equal(u2.updated, true, 'same title active reminder must update in place');
+    assert.equal(u2.item.id, u1.item.id);
+    assert.equal(u2.item.dueAt, 2000);
+    assert.equal(JSON.parse(localStorage.getItem('xcc.local.reminders')).length, 1);
+
+    // (i) Real aggregateActivePickups test (sliced from src/services/actions.ts)
+    const actionsSrc = await fs.readFile(path.join(root, 'src/services/actions.ts'), 'utf8');
+    const aggMatch = actionsSrc.match(/export function isWeChatEvent[\s\S]*?return app\.includes\('微信'\) \|\| app\.includes\('wechat'\);\n\}/);
+    const pickupStart = actionsSrc.indexOf('const FOOD_BRAND_RE =');
+    const pickupEnd = actionsSrc.indexOf('export function extractUrlsFromText');
+    assert.ok(aggMatch && pickupStart > 0 && pickupEnd > pickupStart, 'pickup extractor & aggregator must exist in actions.ts');
+    const aggTmp = path.join(tmpDir, 'agg-pickups.mjs');
+    const aggTranspiled = ts.transpileModule(
+      `${aggMatch[0]}\n${actionsSrc.slice(pickupStart, pickupEnd)}`,
+      { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }
+    );
+    await fs.writeFile(aggTmp, aggTranspiled.outputText, 'utf8');
+    const aggMod = await import(pathToFileURL(aggTmp).href);
+    const nowTs = Date.now();
+    const aggList = aggMod.aggregateActivePickups(
+      [
+        { id: 'sms-1', source: 'sms', app: '短信', title: '中通', body: '【中通快递】凭取件码 3-3-6877 到兔喜生活领取', timestamp: nowTs - 60_000 },
+        { id: 'sms-2', source: 'sms', app: '短信', title: '驿小哥', body: '【驿小哥】取件码 6759 到东二门顺丰货架领取', timestamp: nowTs - 30_000 },
+        { id: 'sms-done', source: 'sms', app: '短信', title: '菜鸟', body: '【菜鸟】取件码 9999 已到驿站', timestamp: nowTs - 20_000 },
+      ],
+      [{ id: 'shp-1', trackingNo: 'SF123', carrierCode: 'sf', carrierName: '顺丰', status: 'in_transit', statusLabel: '运输中', createdAt: nowTs, updatedAt: nowTs }],
+      ['sms-done'],
+      nowTs
+    );
+    assert.equal(aggList.length, 3, 'should include 2 active SMS pickups + 1 shipment and exclude collected sms-done');
+    assert.ok(aggList.some((x) => x.code === '3-3-6877'));
+    assert.ok(aggList.some((x) => x.code === '6759'));
 
     // 12. Test local auto-ledger parsing, categorization, OTP/promo filter, 3-min dedup & CSV export
     const ledgerPath = await transpileModule('src/services/ledger.ts', tmpDir, [

@@ -14,6 +14,7 @@ import {
   Smartphone,
   X,
 } from 'lucide-react';
+import { isIosSafari, isNativeAndroid } from '../bridge/ccaBridge';
 import type {
   BriefingConfig,
   CalendarEventItem,
@@ -368,14 +369,34 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
                   <span className={`t-meta tabular ${props.hasUpdate ? 'text-[var(--amber)] font-medium' : ''}`}>
                     {props.hasUpdate && props.remoteUpdate?.versionName
                       ? `v${props.remoteUpdate.versionName}`
-                      : `v${props.appInfo?.versionName || '1.1.0'}`}
+                      : `v${props.appInfo?.versionName || '1.1.1'}`}
                   </span>
                   {props.hasUpdate && (
                     <span className="w-2 h-2 rounded-full bg-[var(--amber)]" />
                   )}
                 </span>
               </button>
+              {!isNativeAndroid && (
+                <a
+                  href="https://github.com/BaoyiChenOVO/zest/releases/latest/download/Zest-debug.apk"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full px-4 py-3.5 bg-transparent border-0 flex items-center justify-between text-left no-underline cca-card-press"
+                >
+                  <span className="flex items-center gap-3 font-medium text-[var(--accent)]">
+                    <Smartphone size={18} />
+                    <span>下载 Android APK（完整功能）</span>
+                  </span>
+                  <ChevronRight size={16} className="text-[var(--text-faint)]" />
+                </a>
+              )}
             </div>
+
+            {isIosSafari && !(window.navigator as Navigator & { standalone?: boolean }).standalone && (
+              <div className="cca-card px-4 py-3 text-[12.5px] text-[var(--text-muted)] leading-relaxed">
+                iOS 提示：点击 Safari 底部分享按钮 → <strong>「添加到主屏幕」</strong>，即可获得全屏 App 体验（独立窗口、不显示地址栏）。
+              </div>
+            )}
 
             <div className="cca-group divide-y divide-[var(--border)]">
               <div className="px-4 py-3 flex items-center justify-between gap-3">

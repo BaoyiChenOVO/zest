@@ -14,6 +14,7 @@ import type {
   ChatReplyQuote,
   CompanionMood,
   CcaSettings,
+  InstalledPlugin,
   SharedItem,
   TabId,
 } from '../types/cca';
@@ -64,6 +65,10 @@ interface HomeViewProps {
   ) => void;
   onMessageMenuOpenChange?: (open: boolean) => void;
   closeMessageMenuSignal?: number;
+  installedPlugins?: InstalledPlugin[];
+  onOpenPlugin?: (plugin: InstalledPlugin) => void;
+  onApproveAndOpenPlugin?: (pluginId: string) => void;
+  onContinueTruncated?: (assistantMessageId: string) => void;
   events: CapturedEvent[];
   calendarEvents: CalendarEventItem[];
   pendingShare: SharedItem | null;
@@ -130,6 +135,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onEditResendMessage,
   onMessageMenuOpenChange,
   closeMessageMenuSignal,
+  installedPlugins,
+  onOpenPlugin,
+  onApproveAndOpenPlugin,
+  onContinueTruncated,
   events,
   calendarEvents,
   pendingShare,
@@ -479,6 +488,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
               onEditMessage={handleStartEdit}
               onMenuOpenChange={onMessageMenuOpenChange}
               closeMenuSignal={closeMessageMenuSignal}
+              installedPlugins={installedPlugins}
+              onOpenPlugin={onOpenPlugin}
+              onApproveAndOpenPlugin={onApproveAndOpenPlugin}
+              onContinueTruncated={onContinueTruncated}
               onToast={onToast}
             />
           </div>
@@ -504,7 +517,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       )}
 
       {/* Floating Single-Pill Composer above pure-icon dock */}
-      <div className="cca-floating-composer">
+      <div className="cca-floating-composer" data-menu-open={menuOpen ? 'true' : undefined}>
         <ChatComposerForm
           input={input}
           onInputChange={setInput}

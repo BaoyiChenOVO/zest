@@ -677,7 +677,7 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
             JSONObject body = new JSONObject();
             body.put("model", model);
             body.put("stream", false);
-            body.put("max_tokens", 220);
+            body.put("max_tokens", 1024);
             body.put("temperature", 0.65);
             JSONArray msgs = new JSONArray();
             msgs.put(new JSONObject().put("role", "system").put("content", voice));
@@ -687,7 +687,7 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
             conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(9000);
-            conn.setReadTimeout(10000);
+            conn.setReadTimeout(20000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
             if (!key.isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + key);
@@ -697,8 +697,18 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
             if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) return fallback;
             String raw = readStream(conn.getInputStream());
             JSONObject resp = new JSONObject(raw);
-            String txt = resp.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "");
-            txt = txt.replaceAll("(?s)<think>.*?</think>", "").trim();
+            JSONObject choice = resp.getJSONArray("choices").getJSONObject(0);
+            String finishReason = choice.optString("finish_reason", "");
+            String txt = choice.getJSONObject("message").optString("content", "");
+            txt = txt.replaceAll("(?s)<think>.*?</think>", "")
+                     .replaceAll("(?s)\\n*\\s*⚠️?\\s*This reply is incomplete because it reached the length limit.*$", "")
+                     .trim();
+            if ("length".equalsIgnoreCase(finishReason) && !txt.isEmpty()) {
+                char last = txt.charAt(txt.length() - 1);
+                if (last != '。' && last != '！' && last != '？' && last != '～' && last != '.' && last != '!' && last != '?' && last != '~') {
+                    return fallback;
+                }
+            }
             return !txt.isEmpty() ? txt : fallback;
         } catch (Throwable ignored) {
             return fallback;

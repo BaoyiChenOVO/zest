@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Bell, Check, ListChecks, Plus, RefreshCw, RotateCcw, X } from 'lucide-react';
 import type {
   BriefingItem,
@@ -117,6 +117,25 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [planTimeframe, setPlanTimeframe] = useState('');
   const [showAllPlans, setShowAllPlans] = useState(false);
   const [showDonePlans, setShowDonePlans] = useState(false);
+  const planFormRef = useRef<HTMLFormElement | null>(null);
+  const planAddBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  // Collapse inline plan composer when tapping blank space outside
+  useEffect(() => {
+    if (!addingPlan) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (
+        planFormRef.current?.contains(target) ||
+        planAddBtnRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setAddingPlan(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [addingPlan]);
 
   const nowMs = Date.now();
   const activeTasks = tasks.filter((t) => t.status === 'running' || t.status === 'waiting_approval');
@@ -308,6 +327,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                 </button>
               )}
               <button
+                ref={planAddBtnRef}
                 type="button"
                 aria-label="添加近期计划"
                 className="cca-icon-btn w-7 h-7"
@@ -320,6 +340,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
           {addingPlan && (
             <form
+              ref={planFormRef}
               className="flex items-center gap-2 py-2.5 border-b border-[var(--border)]"
               onSubmit={(e) => {
                 e.preventDefault();

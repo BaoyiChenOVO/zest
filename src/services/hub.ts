@@ -43,6 +43,7 @@ import { getFeishuSummaryDirect, testFeishuDirect } from './connectors/feishu';
 import { httpRequest, withTimeout } from './connectors/http';
 import { readWebpageDirect } from './connectors/linkReader';
 import { queryQWeatherDirect } from './connectors/qweather';
+import { dispatchBusEvent } from '../plugins/runtime/capabilityBus';
 import { testWebSearchDirect, type WebSearchProvider } from './connectors/webSearch';
 import { testDirectMcpConnector } from './mcpClient';
 import { loadMemoryStore, MEMORY_CATEGORY_LABELS, saveMemoryStore, upsertMemoryFact } from './memoryEngine';
@@ -165,6 +166,12 @@ export function listLocalPluginsSync(): RemotePlugin[] {
   return readStore<RemotePlugin[]>(KEYS.plugins, []);
 }
 
+export function getLocalPluginByIdSync(id: string): RemotePlugin | null {
+  const clean = String(id || '').trim();
+  if (!clean) return null;
+  return listLocalPluginsSync().find((p) => p.id === clean) || null;
+}
+
 export async function fetchPlugins(_settings: HubConn): Promise<{ plugins: RemotePlugin[]; errors: string[] }> {
   return { plugins: listLocalPluginsSync(), errors: [] };
 }
@@ -186,6 +193,7 @@ export function upsertLocalPluginSync(plugin: RemotePlugin): RemotePlugin[] {
   writeStore(KEYS.plugins, next);
   clearDismissedPluginLocal(saved.id);
   notifyLocalPluginsChanged({ id: saved.id, action: 'save' });
+  dispatchBusEvent('plugins.changed', { id: saved.id, action: 'save', version: saved.version }, 'host');
   return next;
 }
 
@@ -194,6 +202,7 @@ export async function deleteRemotePlugin(_settings: HubConn, id: string): Promis
   writeStore(KEYS.plugins, list.filter((p) => p.id !== id));
   clearDismissedPluginLocal(id);
   notifyLocalPluginsChanged({ id, action: 'delete' });
+  dispatchBusEvent('plugins.changed', { id, action: 'delete' }, 'host');
   return { ok: true };
 }
 
@@ -246,7 +255,8 @@ export async function fetchEcosystem(_settings: HubConn): Promise<{ plugins: Eco
 }
 
 export async function emitEcosystemEvent(_settings: HubConn, payload: { topic: string; sourcePluginId?: string; payload?: unknown; notifyAssistant?: boolean }) {
-  return { ok: true, event: { id: `eco-${Date.now()}`, topic: payload.topic, payload: payload.payload, at: Date.now() }, queued: false };
+  const event = dispatchBusEvent(payload.topic, payload.payload, payload.sourcePluginId || 'plugin');
+  return { ok: true, event: { id: `eco-${event.at}`, topic: event.topic, payload: event.payload, at: event.at, sourcePluginId: payload.sourcePluginId }, queued: false };
 }
 
 export function connectHubStream(
@@ -323,27 +333,133 @@ export async function createReminder(
   const next = [item, ...list];
   writeStore(KEYS.reminders, next);
   syncRemindersNative(next);
+  dispatchBusEvent('reminders.changed', { action: 'create', id: item.id, title: item.title }, 'host');
   return { ok: true, item };
+}
+
+function findReminderIndex(
+  list: ProactiveReminder[],
+  target: { id?: string; matchTitle?: string; title?: string }
+): number {
+  const targetId = String(target.id || '').trim();
+  if (targetId) {
+    const byId = list.findIndex((r) => r.id === targetId);
+    if (byId >= 0) return byId;
+  }
+  const q = String(target.matchTitle || target.title || '').trim().toLowerCase();
+  if (!q) return -1;
+  // Prefer exact active match -> substring active match -> exact any -> substring any
+  const exactActive = list.findIndex((r) => r.status === 'active' && r.title.trim().toLowerCase() === q);
+  if (exactActive >= 0) return exactActive;
+  const subActive = list.findIndex(
+    (r) =>
+      r.status === 'active' &&
+      (r.title.trim().toLowerCase().includes(q) || q.includes(r.title.trim().toLowerCase()))
+  );
+  if (subActive >= 0) return subActive;
+  const exactAny = list.findIndex((r) => r.title.trim().toLowerCase() === q);
+  if (exactAny >= 0) return exactAny;
+  return list.findIndex(
+    (r) => r.title.trim().toLowerCase().includes(q) || q.includes(r.title.trim().toLowerCase())
+  );
+}
+
+export async function updateReminder(
+  _settings: HubConn,
+  target: { id?: string; matchTitle?: string },
+  patch: Partial<Pick<ProactiveReminder, 'title' | 'dueAt' | 'leadMinutes' | 'note' | 'urgent' | 'repeat' | 'category' | 'status'>>
+): Promise<{ ok: boolean; item?: ProactiveReminder }> {
+  const list = readStore<ProactiveReminder[]>(KEYS.reminders, []);
+  const idx = findReminderIndex(list, target);
+  if (idx < 0) return { ok: false };
+  const prev = list[idx];
+  const updated: ProactiveReminder = {
+    ...prev,
+    ...(patch.title !== undefined && patch.title.trim() ? { title: patch.title.trim() } : {}),
+    ...(patch.dueAt !== undefined && Number.isFinite(patch.dueAt) ? { dueAt: patch.dueAt } : {}),
+    ...(patch.leadMinutes !== undefined ? { leadMinutes: patch.leadMinutes } : {}),
+    ...(patch.note !== undefined ? { note: patch.note } : {}),
+    ...(patch.urgent !== undefined ? { urgent: Boolean(patch.urgent) } : {}),
+    ...(patch.repeat !== undefined ? { repeat: patch.repeat } : {}),
+    ...(patch.category !== undefined ? { category: patch.category } : {}),
+    ...(patch.status !== undefined ? { status: patch.status } : {}),
+    updatedAt: Date.now(),
+  };
+  const next = list.map((r, i) => (i === idx ? updated : r));
+  writeStore(KEYS.reminders, next);
+  syncRemindersNative(next);
+  dispatchBusEvent('reminders.changed', { action: 'update', id: updated.id, title: updated.title }, 'host');
+  return { ok: true, item: updated };
+}
+
+export async function upsertReminderByTitle(
+  settings: HubConn,
+  input: Omit<ProactiveReminder, 'id' | 'status' | 'createdAt' | 'updatedAt'> & { id?: string; matchTitle?: string }
+): Promise<{ ok: boolean; item: ProactiveReminder; updated: boolean }> {
+  const list = readStore<ProactiveReminder[]>(KEYS.reminders, []);
+  const activeHitIdx = input.id
+    ? findReminderIndex(list, { id: input.id })
+    : findReminderIndex(
+        list.filter((r) => r.status === 'active'),
+        { matchTitle: input.matchTitle || input.title }
+      );
+  if (activeHitIdx >= 0) {
+    const activeTarget = input.id ? list[activeHitIdx] : list.filter((r) => r.status === 'active')[activeHitIdx];
+    const res = await updateReminder(
+      settings,
+      { id: activeTarget.id },
+      {
+        title: input.title,
+        dueAt: input.dueAt,
+        leadMinutes: input.leadMinutes,
+        note: input.note,
+        urgent: input.urgent,
+        repeat: input.repeat,
+        category: input.category,
+        status: 'active',
+      }
+    );
+    if (res.ok && res.item) return { ok: true, item: res.item, updated: true };
+  }
+  const created = await createReminder(settings, {
+    title: input.title,
+    dueAt: input.dueAt,
+    leadMinutes: input.leadMinutes,
+    source: input.source || 'chat',
+    category: input.category,
+    repeat: input.repeat,
+    note: input.note,
+    urgent: input.urgent,
+    deepLinkUrl: input.deepLinkUrl,
+    deepLinkLabel: input.deepLinkLabel,
+  });
+  return { ok: true, item: created.item, updated: false };
 }
 
 export async function completeReminder(_settings: HubConn, id: string, _advanceRecurring?: boolean): Promise<{ ok: boolean; item?: ProactiveReminder; advanced?: boolean }> {
   const list = readStore<ProactiveReminder[]>(KEYS.reminders, []);
+  const idx = findReminderIndex(list, { id });
   let updated: ProactiveReminder | undefined;
-  const next = list.map((r) => {
-    if (r.id !== id) return r;
+  const next = list.map((r, i) => {
+    if (i !== idx && r.id !== id) return r;
     updated = { ...r, status: 'done', updatedAt: Date.now() };
     return updated;
   });
   writeStore(KEYS.reminders, next);
   syncRemindersNative(next);
-  return { ok: true, item: updated, advanced: false };
+  dispatchBusEvent('reminders.changed', { action: 'complete', id: updated?.id || id }, 'host');
+  return { ok: Boolean(updated), item: updated, advanced: false };
 }
 
 export async function deleteReminder(_settings: HubConn, id: string): Promise<{ ok: boolean }> {
-  const next = readStore<ProactiveReminder[]>(KEYS.reminders, []).filter((r) => r.id !== id);
+  const list = readStore<ProactiveReminder[]>(KEYS.reminders, []);
+  const idx = findReminderIndex(list, { id });
+  const targetId = idx >= 0 ? list[idx].id : id;
+  const next = list.filter((r) => r.id !== targetId);
   writeStore(KEYS.reminders, next);
   syncRemindersNative(next);
-  return { ok: true };
+  dispatchBusEvent('reminders.changed', { action: 'delete', id: targetId }, 'host');
+  return { ok: next.length !== list.length };
 }
 
 // ---------- Proactive Config (Native Android AlarmManager + Screen-off LLM) ----------
@@ -456,6 +572,7 @@ export async function markPickupCollectedHub(
     writeStore(KEYS.shipments, next);
     syncParcelsNative(next);
   }
+  dispatchBusEvent('pickups.changed', { action: 'collect', code, track, eventId: payload.eventId }, 'host');
   return { ok: true };
 }
 
@@ -485,7 +602,39 @@ export async function createPlan(
   const next = [item, ...list];
   writeStore(KEYS.plans, next);
   syncProactiveToNative(undefined, { plans: next });
+  dispatchBusEvent('plans.changed', { action: 'create', id: item.id, title: item.title }, 'host');
   return { ok: true, item };
+}
+
+export async function updatePlan(
+  _settings: HubConn,
+  target: { id?: string; matchTitle?: string },
+  patch: Partial<Pick<PlanItem, 'title' | 'timeframe' | 'note' | 'priority' | 'status'>>
+): Promise<{ ok: boolean; item?: PlanItem }> {
+  const list = readStore<PlanItem[]>(KEYS.plans, []);
+  const targetId = String(target.id || '').trim();
+  const q = String(target.matchTitle || '').trim().toLowerCase();
+  let idx = targetId ? list.findIndex((p) => p.id === targetId) : -1;
+  if (idx < 0 && q) {
+    idx = list.findIndex((p) => p.status === 'active' && p.title.trim().toLowerCase() === q);
+    if (idx < 0) idx = list.findIndex((p) => p.status === 'active' && p.title.trim().toLowerCase().includes(q));
+    if (idx < 0) idx = list.findIndex((p) => p.title.trim().toLowerCase().includes(q));
+  }
+  if (idx < 0) return { ok: false };
+  const updated: PlanItem = {
+    ...list[idx],
+    ...(patch.title !== undefined && patch.title.trim() ? { title: patch.title.trim() } : {}),
+    ...(patch.timeframe !== undefined ? { timeframe: patch.timeframe } : {}),
+    ...(patch.note !== undefined ? { note: patch.note } : {}),
+    ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+    ...(patch.status !== undefined ? { status: patch.status } : {}),
+    updatedAt: Date.now(),
+  };
+  const next = list.map((p, i) => (i === idx ? updated : p));
+  writeStore(KEYS.plans, next);
+  syncProactiveToNative(undefined, { plans: next });
+  dispatchBusEvent('plans.changed', { action: 'update', id: updated.id, title: updated.title }, 'host');
+  return { ok: true, item: updated };
 }
 
 export async function togglePlan(_settings: HubConn, id: string, nextStatus?: 'active' | 'done'): Promise<{ ok: boolean; item?: PlanItem }> {
@@ -498,6 +647,7 @@ export async function togglePlan(_settings: HubConn, id: string, nextStatus?: 'a
   });
   writeStore(KEYS.plans, next);
   syncProactiveToNative(undefined, { plans: next });
+  dispatchBusEvent('plans.changed', { action: 'toggle', id }, 'host');
   return { ok: true, item: updated };
 }
 
@@ -511,6 +661,7 @@ export async function completePlanByTitle(_settings: HubConn, input: string | { 
   });
   writeStore(KEYS.plans, next);
   syncProactiveToNative(undefined, { plans: next });
+  dispatchBusEvent('plans.changed', { action: 'complete', id: targetId, title: t }, 'host');
   return { ok: true };
 }
 
@@ -518,7 +669,26 @@ export async function deletePlan(_settings: HubConn, id: string) {
   const next = readStore<PlanItem[]>(KEYS.plans, []).filter((p) => p.id !== id);
   writeStore(KEYS.plans, next);
   syncProactiveToNative(undefined, { plans: next });
+  dispatchBusEvent('plans.changed', { action: 'delete', id }, 'host');
   return { ok: true };
+}
+
+export async function deletePlanByMatch(_settings: HubConn, target: { id?: string; title?: string }): Promise<{ ok: boolean; deletedTitle?: string }> {
+  const list = readStore<PlanItem[]>(KEYS.plans, []);
+  const targetId = String(target.id || '').trim();
+  const q = String(target.title || '').trim().toLowerCase();
+  let idx = targetId ? list.findIndex((p) => p.id === targetId) : -1;
+  if (idx < 0 && q) {
+    idx = list.findIndex((p) => p.status === 'active' && p.title.trim().toLowerCase() === q);
+    if (idx < 0) idx = list.findIndex((p) => p.title.trim().toLowerCase().includes(q));
+  }
+  if (idx < 0) return { ok: false };
+  const removed = list[idx];
+  const next = list.filter((_, i) => i !== idx);
+  writeStore(KEYS.plans, next);
+  syncProactiveToNative(undefined, { plans: next });
+  dispatchBusEvent('plans.changed', { action: 'delete', id: removed.id }, 'host');
+  return { ok: true, deletedTitle: removed.title };
 }
 
 // ---------- Post-chat secondary light extraction (Block 4) ----------

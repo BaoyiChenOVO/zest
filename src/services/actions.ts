@@ -9,8 +9,24 @@ import {
   syncMemoryFactToNative,
   upsertMemoryFact,
 } from './memoryEngine';
-import type { CapturedEvent, CcaAction, CcaSettings } from '../types/cca';
-import { addShipment, completePlanByTitle, createPlan, createReminder, deleteRemotePlugin, sanitizePluginPermissions, saveBriefingConfig, saveProactiveConfig, upsertLocalPluginSync } from './hub';
+import type { CapturedEvent, CcaAction, CcaSettings, ShipmentItem } from '../types/cca';
+import {
+  addShipment,
+  completePlanByTitle,
+  completeReminder,
+  createPlan,
+  deletePlanByMatch,
+  deleteReminder,
+  deleteRemotePlugin,
+  markPickupCollectedHub,
+  sanitizePluginPermissions,
+  saveBriefingConfig,
+  saveProactiveConfig,
+  updatePlan,
+  updateReminder,
+  upsertLocalPluginSync,
+  upsertReminderByTitle,
+} from './hub';
 
 export function isWeChatEvent(
   ev?: Pick<CapturedEvent, 'app' | 'packageName' | 'noLlm'> | null
@@ -145,17 +161,60 @@ export function describeCcaAction(action: CcaAction): {
         buttonLabel: '记下提醒',
       };
     }
+    case 'remind_update': {
+      const due = action.dueAt ? new Date(action.dueAt) : null;
+      const timeStr = due
+        ? Number.isNaN(due.getTime())
+          ? action.dueAt || ''
+          : due.toLocaleString('zh-CN', {
+              month: 'numeric',
+              day: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false,
+            })
+        : '';
+      return {
+        title: action.title || action.matchTitle || '更新提醒',
+        detail: [timeStr, action.note].filter(Boolean).join(' · ') || '已更新提醒内容',
+        buttonLabel: '更新提醒',
+      };
+    }
+    case 'remind_complete':
+      return {
+        title: action.title || action.id || '提醒',
+        detail: '标记已完成',
+        buttonLabel: '完成提醒',
+      };
+    case 'remind_delete':
+      return {
+        title: action.title || action.id || '提醒',
+        detail: '已从近期惦记移除',
+        buttonLabel: '删除提醒',
+      };
     case 'plan_add':
       return {
         title: action.title,
         detail: [action.timeframe, action.note].filter(Boolean).join(' · '),
         buttonLabel: '加入计划',
       };
+    case 'plan_update':
+      return {
+        title: action.title || action.matchTitle || '更新计划',
+        detail: [action.timeframe, action.note].filter(Boolean).join(' · ') || '已更新计划',
+        buttonLabel: '更新计划',
+      };
     case 'plan_complete':
       return {
         title: action.title,
         detail: '标记已完成',
         buttonLabel: '完成计划',
+      };
+    case 'plan_delete':
+      return {
+        title: action.title || action.id || '计划',
+        detail: '已从近期计划移除',
+        buttonLabel: '删除计划',
       };
     case 'pickup_add': {
       const codeTitle = action.pickupCode
@@ -174,6 +233,12 @@ export function describeCcaAction(action: CcaAction): {
         buttonLabel: '加入快递',
       };
     }
+    case 'pickup_collect':
+      return {
+        title: action.pickupCode ? `取件码 ${action.pickupCode}` : action.trackingNo || action.id || '包裹',
+        detail: '已标记取件',
+        buttonLabel: '已取件',
+      };
     case 'proactive_config':
       return {
         title: action.summary || '更新主动关怀设置',
@@ -362,8 +427,9 @@ export async function executeCcaAction(
     case 'remind_track': {
       const dueMs = new Date(action.dueAt).getTime();
       if (Number.isNaN(dueMs)) throw new Error('提醒时间格式无效');
+      let updated = false;
       if (settings) {
-        await createReminder(settings, {
+        const res = await upsertReminderByTitle(settings, {
           title: action.title,
           dueAt: dueMs,
           leadMinutes: action.leadMinutes ?? [1440, 60, 15],
@@ -372,7 +438,8 @@ export async function executeCcaAction(
           repeat: action.repeat,
           note: action.note,
           urgent: action.urgent,
-        }).catch(() => {});
+        }).catch(() => null);
+        updated = Boolean(res?.updated);
       }
       // Schedule a local notification fallback if within the next 7 days
       const now = Date.now();
@@ -391,7 +458,55 @@ export async function executeCcaAction(
           urgent: Boolean(action.urgent),
         }).catch(() => {});
       }
-      return `已记下「${action.title}」，临近前会提醒你`;
+      return updated ? `已更新「${action.title}」提醒时间` : `已记下「${action.title}」，临近前会提醒你`;
+    }
+    case 'remind_update': {
+      const patch: Parameters<typeof updateReminder>[2] = {};
+      if (action.title) patch.title = action.title;
+      if (action.dueAt) {
+        const dueMs = new Date(action.dueAt).getTime();
+        if (Number.isNaN(dueMs)) throw new Error('提醒时间格式无效');
+        patch.dueAt = dueMs;
+      }
+      if (action.leadMinutes !== undefined) patch.leadMinutes = action.leadMinutes;
+      if (action.note !== undefined) patch.note = action.note;
+      if (action.urgent !== undefined) patch.urgent = action.urgent;
+      if (action.repeat !== undefined) patch.repeat = action.repeat;
+      if (action.category !== undefined) patch.category = action.category;
+      if (settings) {
+        const res = await updateReminder(
+          settings,
+          { id: action.id, matchTitle: action.matchTitle || action.title },
+          patch
+        );
+        if (!res.ok) throw new Error('未找到对应的提醒记录');
+        if (patch.dueAt) {
+          const now = Date.now();
+          if (patch.dueAt > now + 5_000 && patch.dueAt - now <= 7 * 24 * 3600_000) {
+            await ccaBridge.scheduleNotification({
+              id: 4_000_000 + Math.floor(Math.random() * 500_000),
+              title: `提醒：${res.item?.title || action.title || action.matchTitle || ''}`,
+              body: res.item?.note || '到了你更新的时间啦～',
+              delaySeconds: Math.round((patch.dueAt - now) / 1000),
+              urgent: Boolean(res.item?.urgent),
+            }).catch(() => {});
+          }
+        }
+        return `已更新提醒「${res.item?.title || action.title || action.matchTitle || ''}」`;
+      }
+      return '已更新提醒';
+    }
+    case 'remind_complete': {
+      if (settings) {
+        await completeReminder(settings, action.id || action.title || '', true);
+      }
+      return `已完成提醒「${action.title || action.id || ''}」`;
+    }
+    case 'remind_delete': {
+      if (settings) {
+        await deleteReminder(settings, action.id || action.title || '');
+      }
+      return `已删除提醒「${action.title || action.id || ''}」`;
     }
     case 'plan_add': {
       const title = (action.title || '').trim();
@@ -407,6 +522,23 @@ export async function executeCcaAction(
       }
       return `已加入近期计划：「${title}」`;
     }
+    case 'plan_update': {
+      if (settings) {
+        const res = await updatePlan(
+          settings,
+          { id: action.id, matchTitle: action.matchTitle || action.title },
+          {
+            title: action.title,
+            timeframe: action.timeframe,
+            note: action.note,
+            priority: action.priority,
+          }
+        );
+        if (!res.ok) throw new Error('未找到对应的计划');
+        return `已更新计划：「${res.item?.title || action.title || action.matchTitle || ''}」`;
+      }
+      return '已更新计划';
+    }
     case 'plan_complete': {
       const title = (action.title || '').trim();
       if (settings) {
@@ -416,6 +548,12 @@ export async function executeCcaAction(
         });
       }
       return `已完成近期计划：「${title || '计划'}」`;
+    }
+    case 'plan_delete': {
+      if (settings) {
+        await deletePlanByMatch(settings, { id: action.id, title: action.title });
+      }
+      return `已删除近期计划：「${action.title || action.id || '计划'}」`;
     }
     case 'pickup_add': {
       if (settings) {
@@ -435,6 +573,16 @@ export async function executeCcaAction(
         return `已添加${action.kind === 'food' ? '取餐码' : '取件码'} ${action.pickupCode}`;
       }
       return `已添加快递：${action.label || action.carrierName || action.trackingNo}`;
+    }
+    case 'pickup_collect': {
+      if (settings) {
+        await markPickupCollectedHub(settings, {
+          eventId: action.id,
+          pickupCode: action.pickupCode,
+          trackingNo: action.trackingNo,
+        });
+      }
+      return `已标记取件：${action.pickupCode || action.trackingNo || action.id || '包裹'}`;
     }
     case 'proactive_config': {
       const patch: Record<string, unknown> = {};
@@ -814,6 +962,119 @@ export function extractPickupCodes(text: string): PickupInfo | null {
     deadline,
     kind,
   };
+}
+
+export interface AggregatedPickupItem {
+  id: string;
+  eventId: string;
+  code?: string;
+  trackingNo?: string;
+  carrier: string;
+  station: string;
+  deadline: string;
+  label?: string;
+  kind: 'parcel' | 'locker' | 'food' | 'shipment';
+  statusLabel?: string;
+  source: 'sms' | 'shipment';
+  timestamp: number;
+}
+
+const AGG_LOCKER_EXPIRE_MS = 18 * 3600_000;
+const AGG_PARCEL_EXPIRE_MS = 14 * 24 * 3600_000;
+
+function formatAggDayBucket(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+/**
+ * Unified pickup aggregator shared by FeedView, LLM dynamic context, and builtin tools
+ * so the model always sees the exact same pickup codes/shipments as the UI.
+ */
+export function aggregateActivePickups(
+  events: CapturedEvent[],
+  shipments: ShipmentItem[] = [],
+  collectedPickups: string[] = [],
+  nowMs = Date.now()
+): AggregatedPickupItem[] {
+  const collectedSet = new Set(collectedPickups.map((x) => String(x || '').trim()));
+  const collectedUpper = new Set(collectedPickups.map((x) => String(x || '').trim().toUpperCase()));
+  const items: AggregatedPickupItem[] = [];
+  const seenKeys = new Set<string>();
+  const seenCodes = new Set<string>();
+
+  const sortedEvents = [...events]
+    .filter((ev) => !isWeChatEvent(ev) && !collectedSet.has(ev.id))
+    .sort((a, b) => b.timestamp - a.timestamp);
+
+  for (const ev of sortedEvents) {
+    const parsed = extractPickupCodes(`${ev.title} ${ev.body}`);
+    if (!parsed) continue;
+    const codeUpper = parsed.code.trim().toUpperCase();
+    if (collectedUpper.has(`PICKUP-${codeUpper}`) || collectedUpper.has(codeUpper)) continue;
+    const age = nowMs - ev.timestamp;
+    if ((parsed.kind === 'locker' || parsed.kind === 'food') && age > AGG_LOCKER_EXPIRE_MS) continue;
+    if (parsed.kind === 'parcel' && age > AGG_PARCEL_EXPIRE_MS) continue;
+    const dedupKey = `${parsed.kind}|${parsed.code.toLowerCase()}|${parsed.station.trim().toLowerCase()}|${formatAggDayBucket(ev.timestamp)}`;
+    if (seenKeys.has(dedupKey)) continue;
+    seenKeys.add(dedupKey);
+    seenCodes.add(parsed.code.trim().toLowerCase());
+    items.push({
+      id: ev.id,
+      eventId: ev.id,
+      code: parsed.code,
+      carrier: parsed.carrier || ev.app || '快递',
+      station: parsed.station || '',
+      deadline: parsed.deadline || '',
+      kind: parsed.kind,
+      statusLabel: parsed.kind === 'food' ? '待取餐' : '待取件',
+      source: 'sms',
+      timestamp: ev.timestamp,
+    });
+  }
+
+  for (const s of shipments) {
+    if (s.status === 'signed') continue;
+    if (collectedSet.has(s.id) || collectedSet.has(s.trackingNo) || collectedUpper.has(s.trackingNo.toUpperCase())) {
+      continue;
+    }
+    if (s.pickupCode) {
+      const codeKey = s.pickupCode.trim().toLowerCase();
+      if (collectedUpper.has(`PICKUP-${codeKey.toUpperCase()}`) || seenCodes.has(codeKey)) continue;
+      seenCodes.add(codeKey);
+      items.push({
+        id: s.id,
+        eventId: s.smsEventId || s.id,
+        code: s.pickupCode,
+        trackingNo: s.trackingNo,
+        carrier: s.carrierName || '快递',
+        station: s.station || '',
+        deadline: s.deadline || '',
+        label: s.label,
+        kind: s.kind === 'food' || s.kind === 'locker' ? s.kind : 'parcel',
+        statusLabel: s.statusLabel || '待取件',
+        source: 'shipment',
+        timestamp: s.updatedAt || s.createdAt,
+      });
+    } else if (!s.trackingNo.startsWith('PICKUP-')) {
+      items.push({
+        id: s.id,
+        eventId: s.smsEventId || s.id,
+        trackingNo: s.trackingNo,
+        carrier: s.carrierName || '快递',
+        station: s.station || '',
+        deadline: s.deadline || '',
+        label: s.label || s.latestTrace,
+        kind: 'shipment',
+        statusLabel: s.statusLabel || '运输中',
+        source: 'shipment',
+        timestamp: s.updatedAt || s.createdAt,
+      });
+    }
+  }
+
+  items.sort((a, b) => b.timestamp - a.timestamp);
+  return items;
 }
 
 export function extractUrlsFromText(text: string): string[] {

@@ -288,50 +288,78 @@ export interface CcaBridgePlugin {
 
 export const isNativeAndroid = Capacitor.getPlatform() === 'android';
 
+export const isIosSafari =
+  !isNativeAndroid &&
+  typeof navigator !== 'undefined' &&
+  (/iPad|iPhone|iPod/.test(navigator.userAgent || '') ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+const WEB_CALENDAR_STORAGE_KEY = 'zest.web.calendar.v1';
+
+function loadWebCalendar(): CalendarEventItem[] {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(WEB_CALENDAR_STORAGE_KEY) : null;
+    const arr = raw ? (JSON.parse(raw) as CalendarEventItem[]) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveWebCalendar(items: CalendarEventItem[]) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(WEB_CALENDAR_STORAGE_KEY, JSON.stringify(items.slice(0, 100)));
+    }
+  } catch {}
+}
+
+function formatIcsUtc(ms: number): string {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}T${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}Z`;
+}
+
+function downloadIcsEvent(opts: { title: string; description?: string; location?: string; startMs: number; endMs: number }) {
+  if (typeof document === 'undefined' || typeof Blob === 'undefined') return;
+  const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Zest//Personal Assistant//CN',
+    'BEGIN:VEVENT',
+    `UID:zest-${Date.now()}@zest.app`,
+    `DTSTAMP:${formatIcsUtc(Date.now())}`,
+    `DTSTART:${formatIcsUtc(opts.startMs)}`,
+    `DTEND:${formatIcsUtc(opts.endMs)}`,
+    `SUMMARY:${esc(opts.title)}`,
+    opts.location ? `LOCATION:${esc(opts.location)}` : '',
+    opts.description ? `DESCRIPTION:${esc(opts.description)}` : '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].filter(Boolean).join('\r\n');
+  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${opts.title.replace(/[^\w\u4e00-\u9fa5-]+/g, '_').slice(0, 24) || 'event'}.ics`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+function createTimeoutController(timeoutMs: number): { signal: AbortSignal; clear: () => void } {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  return { signal: controller.signal, clear: () => window.clearTimeout(timer) };
+}
+
 const NativeCcaBridge = registerPlugin<CcaBridgePlugin>('CcaBridge');
 
 const noopHandle: PluginListenerHandle = {
   remove: async () => {},
 };
-
-const now = Date.now();
-
-const MOCK_EVENTS: CapturedEvent[] = [
-  {
-    id: 'mock-sms-1',
-    source: 'sms',
-    app: '菜鸟驿站',
-    title: '106900095678',
-    body: '【菜鸟驿站】您的包裹已到达东门 3 号驿站，取件码 4-2-108，请于 20:00 前领取。',
-    timestamp: now - 18 * 60_000,
-  },
-  {
-    id: 'mock-notif-1',
-    source: 'notification',
-    app: '招商银行',
-    packageName: 'cmb.pb',
-    title: '动账提醒',
-    body: '您尾号 3028 账户消费支出人民币 36.50 元（美团外卖）。',
-    timestamp: now - 72 * 60_000,
-  },
-];
-
-const MOCK_CALENDAR: CalendarEventItem[] = [
-  {
-    id: 'mock-cal-1',
-    title: '项目周会同步',
-    location: '线上会议',
-    startMs: now + 90 * 60_000,
-    endMs: now + 150 * 60_000,
-  },
-  {
-    id: 'mock-cal-2',
-    title: '取快递 & 买日用品',
-    location: '东门驿站',
-    startMs: now + 4 * 3600_000,
-    endMs: now + 4.5 * 3600_000,
-  },
-];
 
 function wgs84ToGcj02Web(lng: number, lat: number): [number, number] {
   if (lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271) {
@@ -523,21 +551,36 @@ export const ccaBridge: CcaBridgePlugin = isNativeAndroid
         return { scheduled: true, id: options.id, fireAt };
       },
       async openDeepLink(options) {
-        if (options.fallbackUrl && options.fallbackUrl.startsWith('http')) {
-          window.open(options.fallbackUrl, '_blank', 'noopener,noreferrer');
-          return { opened: true, usedFallback: true };
+        const target =
+          options.fallbackUrl && options.fallbackUrl.startsWith('http')
+            ? options.fallbackUrl
+            : options.url;
+        const usedFallback = Boolean(options.fallbackUrl && options.fallbackUrl.startsWith('http'));
+        const win = window.open(target, '_blank', 'noopener,noreferrer');
+        if (!win) {
+          // Safari async popup blocker fallback
+          if (/^https?:\/\//i.test(target)) {
+            window.location.href = target;
+          } else {
+            const a = document.createElement('a');
+            a.href = target;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+          }
         }
-        window.open(options.url, '_blank', 'noopener,noreferrer');
-        return { opened: true, usedFallback: false };
+        return { opened: true, usedFallback };
       },
       async consumeNotificationActions() {
         return { items: [] };
       },
       async getRecentSms() {
-        return { items: MOCK_EVENTS.filter((e) => e.source === 'sms') };
+        return { items: [] };
       },
       async getCapturedEvents() {
-        return { items: MOCK_EVENTS };
+        return { items: [] };
       },
       async clearCapturedEvents() {},
       async consumePendingShare() {
@@ -561,8 +604,8 @@ export const ccaBridge: CcaBridgePlugin = isNativeAndroid
       async getAppInfo() {
         return {
           packageName: 'app.zest.assistant',
-          versionName: '1.0.0',
-          versionCode: 1,
+          versionName: '1.1.1',
+          versionCode: 7,
           lastUpdateTime: Date.now(),
           canInstallPackages: false,
         };
@@ -572,18 +615,22 @@ export const ccaBridge: CcaBridgePlugin = isNativeAndroid
         return { ok: false, message: '请在安卓 App 中安装更新' };
       },
       async listCalendarEvents() {
-        return { items: MOCK_CALENDAR };
+        return { items: loadWebCalendar() };
       },
       async createCalendarEvent(options) {
-        MOCK_CALENDAR.unshift({
-          id: `mock-cal-${Date.now()}`,
+        const list = loadWebCalendar();
+        const item: CalendarEventItem = {
+          id: `web-cal-${Date.now()}`,
           title: options.title,
           location: options.location,
           description: options.description,
           startMs: options.startMs,
           endMs: options.endMs,
-        });
-        return { created: true, id: MOCK_CALENDAR[0].id };
+        };
+        list.unshift(item);
+        saveWebCalendar(list);
+        try { downloadIcsEvent(options); } catch {}
+        return { created: true, id: item.id };
       },
       async setAlarm() {
         return { ok: true };
@@ -595,18 +642,21 @@ export const ccaBridge: CcaBridgePlugin = isNativeAndroid
         return noopHandle;
       },
       async nativeHttpRequest(options) {
+        const tc = createTimeoutController(options.timeoutMs || 15_000);
         try {
           const resp = await fetch(options.url, {
             method: options.method || 'GET',
             headers: options.headers,
             body: options.body,
-            signal: AbortSignal.timeout(options.timeoutMs || 15_000),
+            signal: tc.signal,
           });
           const headers: Record<string, string> = {};
           resp.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
           return { ok: resp.ok, status: resp.status, headers, text: await resp.text() };
         } catch (err) {
           return { ok: false, status: 0, text: '', error: err instanceof Error ? err.message : 'CORS/网络错误' };
+        } finally {
+          tc.clear();
         }
       },
       async llmChatStream() {

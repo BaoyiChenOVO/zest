@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import {
   ArrowLeft,
   LayoutGrid,
@@ -117,6 +117,7 @@ import type {
   HubFeedItem,
   InstalledPlugin,
   LinkSectionId,
+  CcaAction,
   CcaAppInfo,
   CCAModelOption,
   CcaSettings,
@@ -509,6 +510,8 @@ export function App() {
   plansRef.current = plans;
   const shipmentsRef = useRef(shipments);
   shipmentsRef.current = shipments;
+  const collectedPickupsRef = useRef(collectedPickups);
+  collectedPickupsRef.current = collectedPickups;
   const permissionsRef = useRef(permissions);
   permissionsRef.current = permissions;
   const cloudConnectorsRef = useRef(cloudConnectors);
@@ -551,7 +554,9 @@ export function App() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', settings.theme === 'dark' ? '#0B0D12' : '#F3F4F6');
+    if (meta) meta.setAttribute('content', settings.theme === 'dark' ? '#0b0d12' : '#f3f5f6');
+    const appleBar = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+    if (appleBar) appleBar.setAttribute('content', settings.theme === 'dark' ? 'black-translucent' : 'default');
     ccaBridge.setSystemBarsTheme({ theme: settings.theme }).catch(() => {});
   }, [settings.theme]);
 
@@ -1255,6 +1260,7 @@ export function App() {
       reminders: remindersRef.current,
       plans: plansRef.current,
       shipments: shipmentsRef.current,
+      collectedPickups: collectedPickupsRef.current,
       permissions: permissionsRef.current,
       memoryStore: loadMemoryStore(),
       ...(activeMcpServices.length > 0 ? { activeMcpServices } : {}),
@@ -1335,6 +1341,7 @@ export function App() {
       let thinkingClosed = false;
       let lastActionProgressLen = -1;
       let lastActionClosed = false;
+      const savedPluginCards: CcaAction[] = [];
 
       const finalUserMsg: ChatMessage = uploadedAttachments
         ? { ...userMsg, attachments: uploadedAttachments }
@@ -1361,6 +1368,38 @@ export function App() {
           onStep: (step) => {
             if (cancelled) return;
             upsertStep(step);
+          },
+          onFoldInterimToThinking: (interimText) => {
+            if (cancelled || !interimText.trim()) return;
+            accThinking = accThinking
+              ? `${accThinking.trimEnd()}\n\n${interimText.trim()}`
+              : interimText.trim();
+            acc = '';
+            thinkingClosed = false;
+            updateActiveThread((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, thinking: accThinking, content: '', thinkingDone: false }
+                  : m
+              )
+            );
+          },
+          onReplaceContent: (newContent) => {
+            if (cancelled) return;
+            acc = newContent;
+            updateActiveThread((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, content: acc } : m
+              )
+            );
+          },
+          onTruncated: () => {
+            if (cancelled) return;
+            updateActiveThread((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, truncated: true } : m
+              )
+            );
           },
           onConfirmTool: async (req) => {
             const sessionKey = `${req.serverName}:${req.toolName}`;
@@ -1414,7 +1453,7 @@ export function App() {
             acc += chunk;
             const visibleText = stripIncompleteActionFence(acc);
             const openFenceIdx = acc.lastIndexOf('```cca-action');
-            if (openFenceIdx !== -1) {
+            if (openFenceIdx !== -1 && visibleText.length < acc.length) {
               const closeFenceIdx = acc.indexOf('```', openFenceIdx + 13);
               const fenceBody = acc.slice(openFenceIdx + 13);
               const isPlugin = /"type"\s*:\s*"plugin_save"/.test(fenceBody);
@@ -1471,7 +1510,16 @@ export function App() {
           onDone: () => {
             if (cancelled) return;
             const doneAt = Date.now();
-            const { cleanText, actions } = parseCcaActions(acc);
+            const { cleanText, actions: parsedActions } = parseCcaActions(acc);
+            const actions: CcaAction[] = [...parsedActions];
+            for (const card of savedPluginCards) {
+              if (
+                card.type === 'plugin_save' &&
+                !actions.some((a) => a.type === 'plugin_save' && a.id === card.id)
+              ) {
+                actions.push(card);
+              }
+            }
             const autoExecuted: string[] = [];
             let hasTrackAction = false;
             let hasPlanAction = false;
@@ -1483,6 +1531,52 @@ export function App() {
                 executeCcaAction(act, settingsRef.current)
                   .then((msg) => {
                     refreshReminders();
+                    showToast(msg);
+                  })
+                  .catch(() => {});
+              } else if (act.type === 'remind_update' || act.type === 'remind_complete' || act.type === 'remind_delete') {
+                hasTrackAction = true;
+                autoExecuted.push(String(idx));
+                executeCcaAction(act, settingsRef.current)
+                  .then((msg) => {
+                    refreshReminders();
+                    showToast(msg);
+                  })
+                  .catch((err) => {
+                    showToast(err instanceof Error ? err.message : '更新提醒失败');
+                  });
+              } else if (act.type === 'plan_update' || act.type === 'plan_delete') {
+                hasPlanAction = true;
+                autoExecuted.push(String(idx));
+                executeCcaAction(act, settingsRef.current)
+                  .then((msg) => {
+                    refreshPlans();
+                    showToast(msg);
+                  })
+                  .catch((err) => {
+                    showToast(err instanceof Error ? err.message : '更新计划失败');
+                  });
+              } else if (act.type === 'pickup_collect') {
+                hasPickupAction = true;
+                autoExecuted.push(String(idx));
+                executeCcaAction(act, settingsRef.current)
+                  .then((msg) => {
+                    const keys: string[] = [];
+                    if (act.id) keys.push(act.id);
+                    if (act.pickupCode) keys.push(act.pickupCode, `PICKUP-${act.pickupCode.trim().toUpperCase()}`);
+                    if (act.trackingNo) keys.push(act.trackingNo);
+                    if (keys.length > 0) {
+                      setCollectedPickups((prev) => Array.from(new Set([...prev, ...keys])));
+                    }
+                    loadShipments();
+                    showToast(msg);
+                  })
+                  .catch(() => {});
+              } else if (act.type === 'ledger_add') {
+                autoExecuted.push(String(idx));
+                executeCcaAction(act, settingsRef.current)
+                  .then((msg) => {
+                    setLedgerRefreshSignal((n) => n + 1);
                     showToast(msg);
                   })
                   .catch(() => {});
@@ -1567,14 +1661,19 @@ export function App() {
                   .catch(() => {});
               } else if (act.type === 'plugin_save' || act.type === 'plugin_delete') {
                 autoExecuted.push(String(idx));
-                executeCcaAction(act, settingsRef.current)
-                  .then((msg) => {
-                    syncPluginsNow();
-                    if (msg) showToast(msg);
-                  })
-                  .catch((err) => {
-                    showToast(err instanceof Error ? err.message : '保存插件失败');
-                  });
+                const alreadySavedViaTool =
+                  act.type === 'plugin_save' &&
+                  savedPluginCards.some((c) => c.type === 'plugin_save' && c.id === act.id);
+                if (!alreadySavedViaTool) {
+                  executeCcaAction(act, settingsRef.current)
+                    .then((msg) => {
+                      syncPluginsNow();
+                      if (msg) showToast(msg);
+                    })
+                    .catch((err) => {
+                      showToast(err instanceof Error ? err.message : '保存插件失败');
+                    });
+                }
               } else if (act.type === 'alarm') {
                 autoExecuted.push(String(idx));
                 executeCcaAction(act, settingsRef.current)
@@ -1717,7 +1816,36 @@ export function App() {
           mcpTools: effectiveMcpTools,
           builtinToolCtx: {
             connectors: cloudConnectorsRef.current,
+            settings: settingsRef.current,
+            events: eventsRef.current,
+            calendarEvents: calendarRef.current,
+            collectedPickups: collectedPickupsRef.current,
             queryLedger: formatLedgerQueryForLlm,
+            onRemindersChanged: () => { void refreshReminders(); },
+            onPlansChanged: () => { void refreshPlans(); },
+            onPickupsChanged: () => { void loadShipments(); },
+            onMarkPickupCollected: (keys) => {
+              if (keys.length === 0) return;
+              setCollectedPickups((prev) => Array.from(new Set([...prev, ...keys])));
+            },
+            onProactiveChanged: () => {
+              void refreshProactiveConfig();
+              void refreshBriefings();
+            },
+            onLedgerChanged: () => { setLedgerRefreshSignal((n) => n + 1); },
+            onPluginSaved: (meta) => {
+              savedPluginCards.push({
+                type: 'plugin_save',
+                id: meta.id,
+                name: meta.name,
+                description: meta.description,
+                icon: meta.icon,
+                placement: meta.placement,
+                permissions: meta.permissions,
+                html: meta.html,
+              });
+              syncPluginsNow();
+            },
             onPluginsChanged: () => syncPluginsNow(),
           },
         }
@@ -2464,16 +2592,20 @@ export function App() {
   }, [deliverProactiveItemsToChat, navigateTab, refreshCalendar, refreshInbox, refreshPermissions, showToast]);
 
   useEffect(() => {
-    if (!pluginMenuOpen && !lightboxImage && !pendingInterject) return;
+    if (!pluginMenuOpen && !lightboxImage && !pendingInterject && !pendingMcpConfirm) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (pendingInterject) setPendingInterject(null);
-      else if (lightboxImage) setLightboxImage(null);
+      else if (pendingMcpConfirm) {
+        const p = pendingMcpConfirm;
+        setPendingMcpConfirm(null);
+        void resolveApproval(settingsRef.current, p.id, 'denied', 'once').then(() => refreshApprovals());
+      } else if (lightboxImage) setLightboxImage(null);
       else if (pluginMenuOpen) setPluginMenuOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pluginMenuOpen, lightboxImage, pendingInterject]);
+  }, [pluginMenuOpen, lightboxImage, pendingInterject, pendingMcpConfirm, refreshApprovals]);
 
   const updateSettings = (patch: Partial<CcaSettings>) => {
     const nextTheme = patch.theme;
@@ -2519,6 +2651,17 @@ export function App() {
     }
     setOpenPluginId(plugin.id);
   };
+
+  const handleApproveAndOpenPlugin = (pluginId: string) => {
+    clawPluginsState.approve(pluginId);
+    setPluginMenuOpen(false);
+    setActiveSideChatId(null);
+    setOpenPluginId(pluginId);
+  };
+
+  const handleContinueTruncated = useCallback((sideId: string | null) => {
+    sendMessage('请紧接你上一条未说完的内容继续输出，不要重复已写的部分。', { sideChatId: sideId });
+  }, [sendMessage]);
 
   const handlePluginNavigate = useCallback((target: string) => {
     const clean = target.trim().replace(/^#/, '');
@@ -2687,6 +2830,7 @@ export function App() {
 
       <header
         className={`cca-topbar ${!openPlugin && tab !== 'home' ? 'cca-topbar-solid' : ''}`}
+        data-menu-open={pluginMenuOpen ? 'true' : undefined}
         onClick={() => pluginMenuOpen && setPluginMenuOpen(false)}
       >
         {openPlugin ? (
@@ -2791,16 +2935,23 @@ export function App() {
               </button>
               {pluginMenuMounted && (
                 <>
+                  {typeof document !== 'undefined' && createPortal(
+                    <div
+                      className="fixed inset-0 z-[70] bg-transparent pointer-events-auto"
+                      aria-hidden="true"
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        setPluginMenuOpen(false);
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPluginMenuOpen(false);
+                      }}
+                    />,
+                    document.body
+                  )}
                   <div
-                    className="fixed inset-0 z-30 bg-transparent"
-                    aria-hidden="true"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setPluginMenuOpen(false);
-                    }}
-                  />
-                  <div
-                    className="cca-card cca-popover p-1.5 min-w-[144px] flex flex-col absolute right-0 top-[44px] z-40"
+                    className="cca-card cca-popover p-1.5 min-w-[144px] flex flex-col absolute right-0 top-[44px] z-[85]"
                     data-origin="top-right"
                     data-state={pluginMenuActive ? 'open' : 'closed'}
                     onClick={(e) => e.stopPropagation()}
@@ -2890,11 +3041,21 @@ export function App() {
               installedPlugins={clawPluginsState.installed}
               reminders={reminders}
               tasks={tasks}
+              collectedPickups={collectedPickups}
               onToast={showToast}
               onRefreshInbox={refreshInbox}
               onSendChat={handlePluginSendChat}
               onNavigate={handlePluginNavigate}
               onRefreshReminders={refreshReminders}
+              onRefreshPlans={refreshPlans}
+              onRefreshPickups={async () => { await loadShipments(); }}
+              onMarkPickupCollected={(eventId, code) => {
+                const keys = [eventId, ...(code ? [code, `PICKUP-${code.trim().toUpperCase()}`] : [])];
+                setCollectedPickups((prev) => Array.from(new Set([...prev, ...keys])));
+                markPickupCollectedHub(settingsRef.current, { eventId, code, trackingNo: code })
+                  .then(() => { loadShipments(); })
+                  .catch(() => {});
+              }}
               onRefreshTasks={refreshTasks}
               subscribeHostEvents={subscribeHostPluginEvents}
             />
@@ -2942,6 +3103,10 @@ export function App() {
                 }
                 onMessageMenuOpenChange={setMessageMenuOpen}
                 closeMessageMenuSignal={closeMessageMenuSignal}
+                installedPlugins={clawPluginsState.installed}
+                onOpenPlugin={handleOpenPlugin}
+                onApproveAndOpenPlugin={handleApproveAndOpenPlugin}
+                onContinueTruncated={() => handleContinueTruncated(null)}
                 events={events}
                 calendarEvents={calendarEvents}
                 pendingShare={pendingShare}
@@ -2953,7 +3118,7 @@ export function App() {
                 settings={settings}
                 activeModelLabel={activeModelLabel}
                 onOpenModelPicker={openModelPicker}
-                neteaseEnabled={cloudConnectors.find((c) => c.id === 'netease-music')?.access !== 'off'}
+                neteaseEnabled={isNativeAndroid && cloudConnectors.find((c) => c.id === 'netease-music')?.access !== 'off'}
                 onOpenNotificationSettings={() => ccaBridge.openNotificationListenerSettings()}
                 onToast={showToast}
               />
@@ -3246,6 +3411,10 @@ export function App() {
         }
         onMessageMenuOpenChange={setMessageMenuOpen}
         closeMessageMenuSignal={closeMessageMenuSignal}
+        installedPlugins={clawPluginsState.installed}
+        onOpenPlugin={handleOpenPlugin}
+        onApproveAndOpenPlugin={handleApproveAndOpenPlugin}
+        onContinueTruncated={(sideId) => handleContinueTruncated(sideId)}
         onPreviewImage={(url, alt) => setLightboxImage({ url, alt })}
         onOpenModelPicker={openModelPicker}
         onToast={showToast}
@@ -3443,8 +3612,16 @@ export function App() {
           role="dialog"
           aria-modal="true"
           aria-label="敏感工具操作确认"
+          onClick={() => {
+            const p = pendingMcpConfirm;
+            setPendingMcpConfirm(null);
+            void resolveApproval(settingsRef.current, p.id, 'denied', 'once').then(() => refreshApprovals());
+          }}
         >
-          <div className="cca-card w-full max-w-[360px] p-5 flex flex-col gap-3 shadow-2xl">
+          <div
+            className="cca-card w-full max-w-[360px] p-5 flex flex-col gap-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="t-heading text-[16px]">确认调用 {pendingMcpConfirm.serverName}</div>
             <div className="text-[13px] text-[var(--text-muted)] leading-relaxed">
               <div>工具：<strong>{pendingMcpConfirm.toolName}</strong></div>

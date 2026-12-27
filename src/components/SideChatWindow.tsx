@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   ArrowLeft,
@@ -16,6 +17,7 @@ import type {
   ChatReplyQuote,
   CompanionMood,
   CcaSettings,
+  InstalledPlugin,
   SideChatThread,
 } from '../types/cca';
 import { buildFollowUpExcerpt } from '../services/messageActions';
@@ -62,6 +64,10 @@ interface SideChatWindowProps {
   ) => void;
   onMessageMenuOpenChange?: (open: boolean) => void;
   closeMessageMenuSignal?: number;
+  installedPlugins?: InstalledPlugin[];
+  onOpenPlugin?: (plugin: InstalledPlugin) => void;
+  onApproveAndOpenPlugin?: (pluginId: string) => void;
+  onContinueTruncated?: (sideId: string, assistantMessageId: string) => void;
   onPreviewImage: (url: string, alt?: string) => void;
   onOpenModelPicker: () => void;
   onToast: (msg: string) => void;
@@ -97,6 +103,10 @@ interface SideChatBodyProps {
   ) => void;
   onMessageMenuOpenChange?: (open: boolean) => void;
   closeMessageMenuSignal?: number;
+  installedPlugins?: InstalledPlugin[];
+  onOpenPlugin?: (plugin: InstalledPlugin) => void;
+  onApproveAndOpenPlugin?: (pluginId: string) => void;
+  onContinueTruncated?: (sideId: string, assistantMessageId: string) => void;
   onPreviewImage: (url: string, alt?: string) => void;
   onOpenModelPicker: () => void;
   onToast: (msg: string) => void;
@@ -123,6 +133,10 @@ const SideChatBody: React.FC<SideChatBodyProps> = ({
   onEditResendMessage,
   onMessageMenuOpenChange,
   closeMessageMenuSignal,
+  installedPlugins,
+  onOpenPlugin,
+  onApproveAndOpenPlugin,
+  onContinueTruncated,
   onPreviewImage,
   onOpenModelPicker,
   onToast,
@@ -384,6 +398,12 @@ const SideChatBody: React.FC<SideChatBodyProps> = ({
               onEditMessage={handleStartEdit}
               onMenuOpenChange={onMessageMenuOpenChange}
               closeMenuSignal={closeMessageMenuSignal}
+              installedPlugins={installedPlugins}
+              onOpenPlugin={onOpenPlugin}
+              onApproveAndOpenPlugin={onApproveAndOpenPlugin}
+              onContinueTruncated={
+                onContinueTruncated ? (msgId) => onContinueTruncated(sideChat.id, msgId) : undefined
+              }
               onToast={onToast}
             />
           </div>
@@ -404,7 +424,7 @@ const SideChatBody: React.FC<SideChatBodyProps> = ({
         </div>
       )}
 
-      <div className="cca-sidechat-composer flex justify-center">
+      <div className="cca-sidechat-composer flex justify-center" data-menu-open={composerMenuOpen ? 'true' : undefined}>
         <ChatComposerForm
           input={input}
           onInputChange={setInput}
@@ -461,6 +481,10 @@ export const SideChatWindow: React.FC<SideChatWindowProps> = ({
   onEditResendMessage,
   onMessageMenuOpenChange,
   closeMessageMenuSignal,
+  installedPlugins,
+  onOpenPlugin,
+  onApproveAndOpenPlugin,
+  onContinueTruncated,
   onPreviewImage,
   onOpenModelPicker,
   onToast,
@@ -537,6 +561,7 @@ export const SideChatWindow: React.FC<SideChatWindowProps> = ({
       <div className="cca-sidechat-shell">
         <header
           className="cca-topbar cca-sidechat-topbar"
+          data-menu-open={headerMenuOpen ? 'true' : undefined}
           onClick={() => headerMenuOpen && setHeaderMenuOpen(false)}
         >
           <button
@@ -589,16 +614,23 @@ export const SideChatWindow: React.FC<SideChatWindowProps> = ({
             </button>
             {headerMenuMounted && (
               <>
+                {typeof document !== 'undefined' && createPortal(
+                  <div
+                    className="fixed inset-0 z-[70] bg-transparent pointer-events-auto"
+                    aria-hidden="true"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      setHeaderMenuOpen(false);
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setHeaderMenuOpen(false);
+                    }}
+                  />,
+                  document.body
+                )}
                 <div
-                  className="fixed inset-0 z-30 bg-transparent"
-                  aria-hidden="true"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setHeaderMenuOpen(false);
-                  }}
-                />
-                <div
-                  className="cca-card cca-popover p-1.5 min-w-[160px] flex flex-col absolute right-0 top-[44px] z-40"
+                  className="cca-card cca-popover p-1.5 min-w-[160px] flex flex-col absolute right-0 top-[44px] z-[85]"
                   data-origin="top-right"
                   data-state={headerMenuActive ? 'open' : 'closed'}
                   onClick={(e) => e.stopPropagation()}
@@ -678,6 +710,10 @@ export const SideChatWindow: React.FC<SideChatWindowProps> = ({
           onEditResendMessage={onEditResendMessage}
           onMessageMenuOpenChange={onMessageMenuOpenChange}
           closeMessageMenuSignal={closeMessageMenuSignal}
+          installedPlugins={installedPlugins}
+          onOpenPlugin={onOpenPlugin}
+          onApproveAndOpenPlugin={onApproveAndOpenPlugin}
+          onContinueTruncated={onContinueTruncated}
           onPreviewImage={onPreviewImage}
           onOpenModelPicker={onOpenModelPicker}
           onToast={onToast}

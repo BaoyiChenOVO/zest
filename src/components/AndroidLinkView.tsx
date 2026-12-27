@@ -224,8 +224,21 @@ export const AndroidLinkView: React.FC<AndroidLinkViewProps> = ({
       <div key={section} className="cca-subview-enter" data-dir={secDir}>
 
       {!isNativeAndroid && (
-        <div className="t-meta mb-3 pb-3 border-b border-[var(--border)]">
-          当前为浏览器预览模式；安装安卓 APK 后以下权限、短信监听、锁屏按钮与日历读写均直接调用系统原生能力。
+        <div className="cca-card px-3.5 py-3 mb-3 text-[12.5px] text-[var(--text-muted)] leading-relaxed flex flex-col gap-2">
+          <div>
+            当前运行在 <strong>iOS Safari / 网页版</strong>：对话、30+ 内置工具、沙箱微插件、近期惦记/计划、手动记账、视觉模型看图均可完整使用；日历支持导出 <code className="text-[11px]">.ics</code> 一键添加到 Apple 日历。
+          </div>
+          <div>
+            受系统权限限制，短信/通知自动抓取、无障碍代操作、离线中文 OCR、快捷磁贴和网易云控歌仅支持 Android 版。
+          </div>
+          <a
+            href="https://github.com/BaoyiChenOVO/zest/releases/latest/download/Zest-debug.apk"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="cca-btn-primary self-start py-1.5 px-3 text-[12px] no-underline"
+          >
+            下载 Android APK
+          </a>
         </div>
       )}
 

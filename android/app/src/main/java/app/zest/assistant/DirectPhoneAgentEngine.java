@@ -223,7 +223,7 @@ public final class DirectPhoneAgentEngine {
             body.put("model", target.model);
             body.put("stream", false);
             body.put("temperature", 0.1);
-            body.put("max_tokens", 420);
+            body.put("max_tokens", 1536);
             body.put("messages", messages);
 
             byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);

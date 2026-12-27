@@ -64,7 +64,7 @@ export const DEFAULT_SETTINGS: CcaSettings = {
   visionModelId: '',
   memoryAutoSave: true,
   maxHistoryTurns: 12,
-  updateUrl: envStr(import.meta.env.VITE_ZEST_UPDATE_URL),
+  updateUrl: envStr(import.meta.env.VITE_ZEST_UPDATE_URL) || 'https://api.github.com/repos/BaoyiChenOVO/zest/releases/latest',
   updateToken: envStr(import.meta.env.VITE_ZEST_UPDATE_TOKEN),
   baseUrl: '',
   hubUrl: '',

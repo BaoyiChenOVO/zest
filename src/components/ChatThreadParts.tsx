@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowUp,
   Bell,
@@ -26,6 +27,7 @@ import {
   Plane,
   Play,
   Plus,
+  Puzzle,
   RotateCcw,
   ShoppingBag,
   Square,
@@ -44,6 +46,7 @@ import type {
   CompanionMood,
   CcaAction,
   CcaSettings,
+  InstalledPlugin,
   OrbSkinId,
   PhoneOrderPlatform,
   ThemeMode,
@@ -232,6 +235,10 @@ interface ChatMessageStreamProps {
   onEditMessage?: (message: ChatMessage) => void;
   onMenuOpenChange?: (open: boolean) => void;
   closeMenuSignal?: number;
+  installedPlugins?: InstalledPlugin[];
+  onOpenPlugin?: (plugin: InstalledPlugin) => void;
+  onApproveAndOpenPlugin?: (pluginId: string) => void;
+  onContinueTruncated?: (assistantMessageId: string) => void;
   onToast: (msg: string) => void;
 }
 
@@ -271,6 +278,10 @@ interface AssistantMessageBubbleProps {
   onFollowUp?: (quote: ChatReplyQuote) => void;
   onRecallMessage?: (messageId: string) => void;
   onRegenerateMessage?: (assistantMessageId: string) => void;
+  installedPlugins?: InstalledPlugin[];
+  onOpenPlugin?: (plugin: InstalledPlugin) => void;
+  onApproveAndOpenPlugin?: (pluginId: string) => void;
+  onContinueTruncated?: (assistantMessageId: string) => void;
   onToast: (msg: string) => void;
 }
 
@@ -547,6 +558,10 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
   onFollowUp,
   onRecallMessage,
   onRegenerateMessage,
+  installedPlugins,
+  onOpenPlugin,
+  onApproveAndOpenPlugin,
+  onContinueTruncated,
   onToast,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -700,6 +715,18 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
           {msg.interrupted && !msg.streaming && displayedContent ? (
             <div className="text-[11.5px] text-[var(--text-faint)] mt-1">已打断</div>
           ) : null}
+          {msg.truncated && !msg.streaming && !isRevealing && onContinueTruncated ? (
+            <div className="mt-2" data-no-longpress="true">
+              <button
+                type="button"
+                className="cca-btn-ghost py-1 px-2.5 text-[12px] inline-flex items-center gap-1.5 text-[var(--accent)]"
+                onClick={() => onContinueTruncated(msg.id)}
+              >
+                <RotateCcw size={12} />
+                <span>继续说完</span>
+              </button>
+            </div>
+          ) : null}
         </div>
 
         {msg.actions && msg.actions.length > 0 && (
@@ -708,21 +735,72 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
               const meta = describeCcaAction(action);
               const execKey = `${msg.id}-${idx}`;
               const done = msg.executedActionKeys?.includes(String(idx));
-              if (action.type === 'remind_track') {
+              if (action.type === 'plugin_save') {
+                const matched = installedPlugins?.find((p) => p.id === action.id);
+                const isPending = matched?.status === 'pending';
+                const reqPerms = matched?.permissions || action.permissions || [];
                 return (
-                  <div
-                    key={execKey}
-                    className="px-3.5 py-2.5 rounded-2xl bg-[var(--accent-soft)] flex items-center gap-2.5 text-[var(--text-meta)]"
-                  >
-                    <Check size={14} className="text-[var(--accent)] shrink-0" />
-                    <span className="text-[var(--text)] truncate">
-                      已记下，临近前提醒你 · <strong>{meta.title}</strong>
-                      {meta.detail ? ` · ${meta.detail}` : ''}
-                    </span>
+                  <div key={execKey} className="cca-card px-4 py-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 font-semibold text-[var(--text)]">
+                        <Puzzle size={15} className="text-[var(--accent)] shrink-0" />
+                        <span className="truncate">{matched?.name || action.name || meta.title}</span>
+                        {isPending && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-[var(--amber-soft)] text-[var(--amber)] text-[10.5px] font-medium shrink-0">
+                            待批准
+                          </span>
+                        )}
+                      </div>
+                      <div className="t-meta truncate mt-0.5">
+                        {isPending
+                          ? `申请权限：${reqPerms.join('、')}`
+                          : matched?.description || action.description || '已保存到本地微插件'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="cca-btn-primary shrink-0"
+                      onClick={() => {
+                        if (isPending && onApproveAndOpenPlugin) {
+                          onApproveAndOpenPlugin(action.id);
+                        } else if (matched && onOpenPlugin) {
+                          onOpenPlugin(matched);
+                        } else {
+                          onAction(msg.id, idx, action, false);
+                        }
+                      }}
+                    >
+                      {isPending ? '批准并打开' : matched ? '立即打开' : meta.buttonLabel}
+                    </button>
                   </div>
                 );
               }
-              if (action.type === 'plan_add') {
+              if (
+                action.type === 'remind_track' ||
+                action.type === 'remind_update' ||
+                action.type === 'remind_complete' ||
+                action.type === 'remind_delete' ||
+                action.type === 'plan_add' ||
+                action.type === 'plan_update' ||
+                action.type === 'plan_complete' ||
+                action.type === 'plan_delete' ||
+                action.type === 'pickup_add' ||
+                action.type === 'pickup_collect' ||
+                action.type === 'ledger_add'
+              ) {
+                const prefixMap: Record<string, string> = {
+                  remind_track: '已记下，临近前提醒你',
+                  remind_update: '已更新近期惦记',
+                  remind_complete: '已完成提醒',
+                  remind_delete: '已删除提醒',
+                  plan_add: '已加入近期计划',
+                  plan_update: '已更新近期计划',
+                  plan_complete: '已完成近期计划',
+                  plan_delete: '已删除近期计划',
+                  pickup_add: '已加入取件 / 快递',
+                  pickup_collect: '已标记取件',
+                  ledger_add: '已记入本地账本',
+                };
                 return (
                   <div
                     key={execKey}
@@ -730,34 +808,7 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
                   >
                     <Check size={14} className="text-[var(--accent)] shrink-0" />
                     <span className="text-[var(--text)] truncate">
-                      已加入近期计划 · <strong>{meta.title}</strong>
-                      {meta.detail ? ` · ${meta.detail}` : ''}
-                    </span>
-                  </div>
-                );
-              }
-              if (action.type === 'plan_complete') {
-                return (
-                  <div
-                    key={execKey}
-                    className="px-3.5 py-2.5 rounded-2xl bg-[var(--accent-soft)] flex items-center gap-2.5 text-[var(--text-meta)]"
-                  >
-                    <Check size={14} className="text-[var(--accent)] shrink-0" />
-                    <span className="text-[var(--text)] truncate">
-                      已完成近期计划 · <strong>{meta.title}</strong>
-                    </span>
-                  </div>
-                );
-              }
-              if (action.type === 'pickup_add') {
-                return (
-                  <div
-                    key={execKey}
-                    className="px-3.5 py-2.5 rounded-2xl bg-[var(--accent-soft)] flex items-center gap-2.5 text-[var(--text-meta)]"
-                  >
-                    <Check size={14} className="text-[var(--accent)] shrink-0" />
-                    <span className="text-[var(--text)] truncate">
-                      已加入取件 / 快递 · <strong>{meta.title}</strong>
+                      {prefixMap[action.type]} · <strong>{meta.title}</strong>
                       {meta.detail ? ` · ${meta.detail}` : ''}
                     </span>
                   </div>
@@ -938,6 +989,10 @@ export const ChatMessageStream: React.FC<ChatMessageStreamProps> = ({
   onEditMessage,
   onMenuOpenChange,
   closeMenuSignal,
+  installedPlugins,
+  onOpenPlugin,
+  onApproveAndOpenPlugin,
+  onContinueTruncated,
   onToast,
 }) => {
   const [executingKey, setExecutingKey] = useState<string | null>(null);
@@ -1336,6 +1391,10 @@ export const ChatMessageStream: React.FC<ChatMessageStreamProps> = ({
                 onFollowUp={onFollowUp}
                 onRecallMessage={onRecallMessage}
                 onRegenerateMessage={onRegenerateMessage}
+                installedPlugins={installedPlugins}
+                onOpenPlugin={onOpenPlugin}
+                onApproveAndOpenPlugin={onApproveAndOpenPlugin}
+                onContinueTruncated={onContinueTruncated}
                 onToast={onToast}
               />
             )}
@@ -1491,12 +1550,17 @@ export const ChatComposerForm: React.FC<ChatComposerFormProps> = ({
 
   return (
     <>
-      {menuOpen && (
+      {menuOpen && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-20 bg-transparent"
+          className="fixed inset-0 z-[70] bg-transparent pointer-events-auto"
           aria-hidden="true"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            onMenuOpenChange(false);
+          }}
           onClick={() => onMenuOpenChange(false)}
-        />
+        />,
+        document.body
       )}
 
       <input

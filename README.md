@@ -7,11 +7,23 @@
 无需电脑 · 无需服务器 · 装上 APK，填一个 API Key，30 秒拥有会记事、能识屏、会主动关心、还能帮你记账与操作手机的随身 AI 搭档。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-v1.1.0-blue.svg)](https://github.com/BaoyiChenOVO/zest/releases)
+[![Version](https://img.shields.io/badge/version-v1.1.1-blue.svg)](https://github.com/BaoyiChenOVO/zest/releases)
 [![Platform](https://img.shields.io/badge/Android-Capacitor%207-3DDC84.svg?logo=android&logoColor=white)](https://capacitorjs.com/)
+[![PWA](https://img.shields.io/badge/iOS%20Safari-PWA-000000.svg?logo=safari&logoColor=white)](https://baoyichenovo.github.io/zest/)
 [![Stack](https://img.shields.io/badge/React%2019-TypeScript%205.8-61DAFB.svg?logo=react&logoColor=black)](https://react.dev/)
 
 </div>
+
+---
+
+## 下载与在线使用
+
+| 平台 | 入口 | 说明 |
+| :--- | :--- | :--- |
+| **Android APK 直链** | [Zest-debug.apk (Latest)](https://github.com/BaoyiChenOVO/zest/releases/latest/download/Zest-debug.apk) | 完整原生能力（短信/通知自动抓取、无障碍代操作、离线中文 OCR/PDF、SQLite FTS5、原生定时主动推送） |
+| **GitHub Releases** | [查看所有版本](https://github.com/BaoyiChenOVO/zest/releases/latest) | 含 APK 与 `latest.json`（SHA-256 校验） |
+| **应用内自动更新源** | `https://api.github.com/repos/BaoyiChenOVO/zest/releases/latest` | 新版 APK 已默认内置，开箱支持 OTA 检查与校验更新 |
+| **iOS Safari / 网页版 PWA** | [https://baoyichenovo.github.io/zest/](https://baoyichenovo.github.io/zest/) | 在 Safari 打开后点击底部「分享 → 添加到主屏幕」，即可全屏使用对话、30+ 内置工具、沙箱微插件、视觉看图、手动记账及 `.ics` 日历导出 |
 
 ---
 
@@ -23,7 +35,7 @@
 - **数据本地优先**：记忆、账本、对话摘要、API Key 均保存在手机本地（SQLite + FTS5 / LocalStorage），敏感数据不经第三方托管。
 - **开源友好**：采用 [MIT License](./LICENSE)，支持自定义构建、私有 `.env.local` 预填与 GitHub Releases 应用内自更新。
 
-## 核心特性（v1.1.0）
+## 核心特性（v1.1.1）
 
 ### 1. 10 大预置模型厂商（BYOK）
 - 内置 **DeepSeek**、**通义千问（百炼）**、**智谱 GLM（含 AutoGLM）**、**火山方舟（豆包 / UI-TARS）**、**Kimi（Moonshot）**、**硅基流动 SiliconFlow**、**OpenAI**、**Google Gemini**、**OpenRouter**，以及 **自定义 OpenAI 兼容接口**（Ollama、vLLM、LM Studio 或任意中转站）。

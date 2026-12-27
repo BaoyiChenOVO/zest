@@ -114,14 +114,17 @@ export async function checkForAppUpdate(
   }
 
   try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
     const resp = isNativeAndroid
       ? await ccaBridge.nativeHttpRequest({ url, method: 'GET', headers, timeoutMs: 12_000 })
-      : await fetch(url, { headers, signal: AbortSignal.timeout(12_000) }).then(async (r) => ({
+      : await fetch(url, { headers, signal: controller.signal }).then(async (r) => ({
           ok: r.ok,
           status: r.status,
           text: await r.text(),
           error: undefined as string | undefined,
-        }));
+        })).finally(() => clearTimeout(timer));
+    if (isNativeAndroid) clearTimeout(timer);
     if (!resp.ok) {
       return {
         ok: false,

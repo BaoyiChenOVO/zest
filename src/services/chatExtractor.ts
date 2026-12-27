@@ -86,7 +86,7 @@ export async function extractRemindersFromChatDirect(
     body: JSON.stringify({
       model: llm.model,
       stream: false,
-      max_tokens: 400,
+      max_tokens: 1536,
       temperature: 0.1,
       messages: [{ role: 'user', content: prompt }],
     }),

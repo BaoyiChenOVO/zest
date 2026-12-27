@@ -96,8 +96,39 @@ export type CcaAction =
       category?: ProactiveCategory;
     }
   | {
+      type: 'remind_update';
+      id?: string;
+      matchTitle?: string;
+      title?: string;
+      dueAt?: string;
+      leadMinutes?: number[];
+      note?: string;
+      urgent?: boolean;
+      repeat?: ReminderRepeat;
+      category?: ProactiveCategory;
+    }
+  | {
+      type: 'remind_complete';
+      id?: string;
+      title?: string;
+    }
+  | {
+      type: 'remind_delete';
+      id?: string;
+      title?: string;
+    }
+  | {
       type: 'plan_add';
       title: string;
+      timeframe?: string;
+      note?: string;
+      priority?: 'normal' | 'high';
+    }
+  | {
+      type: 'plan_update';
+      id?: string;
+      matchTitle?: string;
+      title?: string;
       timeframe?: string;
       note?: string;
       priority?: 'normal' | 'high';
@@ -106,6 +137,11 @@ export type CcaAction =
       type: 'plan_complete';
       title: string;
       id?: string;
+    }
+  | {
+      type: 'plan_delete';
+      id?: string;
+      title?: string;
     }
   | {
       type: 'pickup_add';
@@ -117,6 +153,12 @@ export type CcaAction =
       deadline?: string;
       label?: string;
       note?: string;
+    }
+  | {
+      type: 'pickup_collect';
+      id?: string;
+      pickupCode?: string;
+      trackingNo?: string;
     }
   | {
       type: 'proactive_config';
@@ -691,6 +733,7 @@ export interface ChatMessage {
   thinkingDone?: boolean;
   interrupted?: boolean;
   interjected?: boolean;
+  truncated?: boolean;
   proactive?: boolean;
   proactiveCategory?: ProactiveCategory;
   attachments?: ChatAttachment[];

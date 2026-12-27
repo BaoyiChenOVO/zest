@@ -118,7 +118,7 @@ export async function runBriefingDirect(
     body: JSON.stringify({
       model: llm.model,
       stream: false,
-      max_tokens: 320,
+      max_tokens: 1536,
       temperature: 0.65,
       messages: [{ role: 'user', content: prompt }],
     }),
@@ -134,6 +134,7 @@ export async function runBriefingDirect(
     const j = JSON.parse(resp.text || '{}') as { choices?: Array<{ message?: { content?: string } }> };
     summary = String(j.choices?.[0]?.message?.content || '')
       .replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .replace(/\n*\s*(?:⚠️?\s*)?This reply is incomplete because it reached the length limit[^\n]*/gi, '')
       .trim();
   } catch {
     return { ok: false, latest: null, error: '简报响应解析失败' };

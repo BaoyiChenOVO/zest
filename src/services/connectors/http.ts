@@ -27,13 +27,19 @@ export async function httpRequest(opts: {
       });
       return { ok: res.ok, status: res.status, text: res.text || '', error: res.error };
     }
-    const res = await fetch(opts.url, {
-      method,
-      headers: opts.headers,
-      body: opts.body,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    return { ok: res.ok, status: res.status, text: await res.text() };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(opts.url, {
+        method,
+        headers: opts.headers,
+        body: opts.body,
+        signal: controller.signal,
+      });
+      return { ok: res.ok, status: res.status, text: await res.text() };
+    } finally {
+      clearTimeout(timer);
+    }
   } catch (err) {
     return {
       ok: false,

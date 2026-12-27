@@ -1,14 +1,27 @@
 import { ccaBridge } from '../../bridge/ccaBridge';
 import {
+  addShipment,
+  completePlanByTitle,
   completeReminder,
+  createPlan,
   createReminder,
   createTask,
+  deletePlanByMatch,
+  deleteReminder,
   emitEcosystemEvent,
+  fetchPlans,
   fetchPluginData,
   fetchReminders,
+  fetchShipments,
   fetchTasks,
+  markPickupCollectedHub,
   savePluginData,
+  updatePlan,
+  updateReminder,
 } from '../../services/hub';
+import { aggregateActivePickups } from '../../services/actions';
+import { addLedgerEntry, formatLedgerQueryForLlm } from '../../services/ledger';
+import { listCapabilities } from './capabilityBus';
 import { parseCcaActions, streamOpenClawChat } from '../../services/openclaw';
 import type {
   CapturedEvent,
@@ -30,12 +43,16 @@ export interface PluginHostContext {
   installedPlugins?: InstalledPlugin[];
   reminders?: ProactiveReminder[];
   tasks?: CcaTask[];
+  collectedPickups?: string[];
   onToast: (msg: string) => void;
   onResize?: (height: number) => void;
   onRefreshInbox?: () => Promise<CapturedEvent[]>;
   onSendChat?: (prompt: string, opts?: PluginChatOptions) => void;
   onNavigate?: (target: string) => void;
   onRefreshReminders?: () => Promise<void>;
+  onRefreshPlans?: () => Promise<void>;
+  onRefreshPickups?: () => Promise<void>;
+  onMarkPickupCollected?: (eventId: string, code?: string) => void;
   onRefreshTasks?: () => Promise<void>;
 }
 
@@ -425,6 +442,162 @@ export async function handlePluginCall(
       const res = await completeReminder(ctx.settings, id);
       await ctx.onRefreshReminders?.().catch(() => {});
       return res.item;
+    }
+
+    case 'reminders.update': {
+      assertPermission(plugin, 'reminders');
+      const id = String(params.id || '').trim();
+      if (!id) throw new Error('reminder id required');
+      const patch: Parameters<typeof updateReminder>[2] = {};
+      if (typeof params.title === 'string' && params.title.trim()) patch.title = params.title.trim();
+      if (params.dueAt !== undefined || params.dueAtIso !== undefined) {
+        const dueRaw = params.dueAt ?? params.dueAtIso;
+        const dueMs = typeof dueRaw === 'number' ? dueRaw : new Date(String(dueRaw || '')).getTime();
+        if (Number.isNaN(dueMs)) throw new Error('invalid dueAt');
+        patch.dueAt = dueMs;
+      }
+      if (typeof params.note === 'string') patch.note = params.note;
+      if (typeof params.urgent === 'boolean') patch.urgent = params.urgent;
+      if (Array.isArray(params.leadMinutes)) {
+        patch.leadMinutes = params.leadMinutes.map(Number).filter((m) => Number.isFinite(m) && m >= 0);
+      }
+      const res = await updateReminder(ctx.settings, { id }, patch);
+      await ctx.onRefreshReminders?.().catch(() => {});
+      return res.item;
+    }
+
+    case 'reminders.delete': {
+      assertPermission(plugin, 'reminders');
+      const id = String(params.id || '').trim();
+      if (!id) throw new Error('reminder id required');
+      const res = await deleteReminder(ctx.settings, id);
+      await ctx.onRefreshReminders?.().catch(() => {});
+      return res;
+    }
+
+    case 'plans.list': {
+      assertPermission(plugin, 'reminders');
+      const res = await fetchPlans(ctx.settings);
+      return res.items;
+    }
+
+    case 'plans.add': {
+      assertPermission(plugin, 'reminders');
+      const title = String(params.title || '').trim();
+      if (!title) throw new Error('title required');
+      const res = await createPlan(ctx.settings, {
+        title,
+        timeframe: typeof params.timeframe === 'string' ? params.timeframe : undefined,
+        note: typeof params.note === 'string' ? params.note : undefined,
+        priority: params.priority === 'high' ? 'high' : 'normal',
+        source: 'manual',
+      });
+      await ctx.onRefreshPlans?.().catch(() => {});
+      return res.item;
+    }
+
+    case 'plans.update': {
+      assertPermission(plugin, 'reminders');
+      const id = String(params.id || '').trim();
+      if (!id) throw new Error('plan id required');
+      const res = await updatePlan(
+        ctx.settings,
+        { id },
+        {
+          title: typeof params.title === 'string' ? params.title : undefined,
+          timeframe: typeof params.timeframe === 'string' ? params.timeframe : undefined,
+          note: typeof params.note === 'string' ? params.note : undefined,
+          priority: params.priority === 'high' || params.priority === 'normal' ? params.priority : undefined,
+        }
+      );
+      await ctx.onRefreshPlans?.().catch(() => {});
+      return res.item;
+    }
+
+    case 'plans.complete': {
+      assertPermission(plugin, 'reminders');
+      const id = String(params.id || '').trim();
+      const title = typeof params.title === 'string' ? params.title.trim() : '';
+      const res = await completePlanByTitle(ctx.settings, { id: id || undefined, title: title || undefined });
+      await ctx.onRefreshPlans?.().catch(() => {});
+      return res;
+    }
+
+    case 'plans.delete': {
+      assertPermission(plugin, 'reminders');
+      const id = String(params.id || '').trim();
+      const title = typeof params.title === 'string' ? params.title.trim() : '';
+      const res = await deletePlanByMatch(ctx.settings, { id: id || undefined, title: title || undefined });
+      await ctx.onRefreshPlans?.().catch(() => {});
+      return res;
+    }
+
+    case 'pickups.list': {
+      assertPermission(plugin, 'inbox.read');
+      const shipRes = await fetchShipments(ctx.settings);
+      return aggregateActivePickups(ctx.events, shipRes.items, ctx.collectedPickups || []);
+    }
+
+    case 'pickups.add': {
+      assertPermission(plugin, 'inbox.read');
+      const res = await addShipment(ctx.settings, {
+        kind: params.kind === 'food' || params.kind === 'locker' || params.kind === 'shipment' ? params.kind : 'parcel',
+        pickupCode: typeof params.pickupCode === 'string' ? params.pickupCode : undefined,
+        trackingNo: typeof params.trackingNo === 'string' ? params.trackingNo : undefined,
+        carrierName: typeof params.carrierName === 'string' ? params.carrierName : undefined,
+        station: typeof params.station === 'string' ? params.station : undefined,
+        deadline: typeof params.deadline === 'string' ? params.deadline : undefined,
+        label: typeof params.label === 'string' ? params.label : undefined,
+        note: typeof params.note === 'string' ? params.note : undefined,
+        source: 'manual',
+      });
+      await ctx.onRefreshPickups?.().catch(() => {});
+      return res.item;
+    }
+
+    case 'pickups.collect': {
+      assertPermission(plugin, 'inbox.read');
+      const eventId = String(params.eventId || params.id || '').trim();
+      const code = typeof params.pickupCode === 'string' ? params.pickupCode : (typeof params.code === 'string' ? params.code : '');
+      const trackingNo = typeof params.trackingNo === 'string' ? params.trackingNo : '';
+      await markPickupCollectedHub(ctx.settings, { eventId: eventId || undefined, pickupCode: code || undefined, trackingNo: trackingNo || undefined });
+      if (ctx.onMarkPickupCollected && (eventId || code || trackingNo)) {
+        ctx.onMarkPickupCollected(eventId || trackingNo || `PICKUP-${code.toUpperCase()}`, code || trackingNo || undefined);
+      }
+      await ctx.onRefreshPickups?.().catch(() => {});
+      return { ok: true };
+    }
+
+    case 'ledger.query': {
+      const text = await formatLedgerQueryForLlm({
+        month: typeof params.month === 'string' ? params.month : undefined,
+        startDate: typeof params.startDate === 'string' ? params.startDate : undefined,
+        endDate: typeof params.endDate === 'string' ? params.endDate : undefined,
+        category: typeof params.category === 'string' ? params.category : undefined,
+        keyword: typeof params.keyword === 'string' ? params.keyword : undefined,
+        direction: params.direction === 'expense' || params.direction === 'income' ? params.direction : undefined,
+      });
+      return { ok: true, summary: text };
+    }
+
+    case 'ledger.add': {
+      const res = await addLedgerEntry(
+        {
+          direction: params.direction === 'income' ? 'income' : 'expense',
+          amount: Number(params.amount) || 0,
+          merchant: typeof params.merchant === 'string' ? params.merchant : undefined,
+          category: typeof params.category === 'string' ? (params.category as Parameters<typeof addLedgerEntry>[0]['category']) : undefined,
+          account: typeof params.account === 'string' ? params.account : undefined,
+          note: typeof params.note === 'string' ? params.note : undefined,
+          source: 'manual',
+        },
+        false
+      );
+      return res;
+    }
+
+    case 'capabilities.list': {
+      return listCapabilities();
     }
 
     case 'tasks.list': {

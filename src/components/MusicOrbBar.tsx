@@ -33,6 +33,19 @@ export const MusicOrbBar: React.FC<MusicOrbBarProps> = ({
   const [busy, setBusy] = useState(false);
   const idleCollapseTimerRef = useRef<number | null>(null);
   const autoExpandedRef = useRef(false);
+  const barRef = useRef<HTMLDivElement | null>(null);
+
+  // Dismiss expanded music bar when tapping blank space outside
+  useEffect(() => {
+    if (!expanded) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (barRef.current && !barRef.current.contains(e.target as Node)) {
+        setExpanded(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [expanded]);
 
   const refresh = useCallback(async () => {
     if (!enabled) return;
@@ -156,7 +169,7 @@ export const MusicOrbBar: React.FC<MusicOrbBarProps> = ({
   }
 
   return (
-    <div className="pb-2 shrink-0 cca-music-bar-enter">
+    <div ref={barRef} className="pb-2 shrink-0 cca-music-bar-enter">
       <div className="cca-music-bar">
         <button
           type="button"

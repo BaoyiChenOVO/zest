@@ -80,12 +80,11 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
   const hasSteps = stepList.length > 0;
   const hasDetails = hasThinkingText || hasSteps;
 
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState<boolean>(isActivelyThinking);
   const [copied, setCopied] = useState(false);
   const [showFollowBtn, setShowFollowBtn] = useState(false);
   const userToggledRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
-  const tickerRef = useRef<HTMLDivElement | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const stickBodyToBottomRef = useRef(true);
 
@@ -115,10 +114,13 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
     };
   }, []);
 
-  // Auto-collapse smoothly once thinking finishes unless user manually opened/toggled it
+  // Auto-expand when starting to think; auto-collapse smoothly once thinking finishes
+  // unless the user manually toggled it during/after thinking.
   const prevThinkingRef = useRef(isActivelyThinking);
   useEffect(() => {
-    if (prevThinkingRef.current && !isActivelyThinking && !userToggledRef.current) {
+    if (!prevThinkingRef.current && isActivelyThinking && !userToggledRef.current) {
+      setExpanded(true);
+    } else if (prevThinkingRef.current && !isActivelyThinking && !userToggledRef.current) {
       setExpanded(false);
     }
     if (!isActivelyThinking) {
@@ -140,14 +142,6 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
   );
 
   const trimmedDisplayed = displayedThinking.trim();
-
-  // Keep live 2-line ticker smoothly scrolled to latest thought line
-  useEffect(() => {
-    if (!isActivelyThinking || expanded) return;
-    const el = tickerRef.current;
-    if (!el) return;
-    el.scrollTop = el.scrollHeight;
-  }, [trimmedDisplayed, isActivelyThinking, expanded]);
 
   // Keep expanded thinking panel pinned to bottom while streaming unless user scrolled up
   useEffect(() => {
@@ -218,7 +212,6 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
 
   const headerLabel = isActivelyThinking ? liveHeadline : doneLabel;
   const isInteractive = hasDetails || isActivelyThinking;
-  const showPreview = isActivelyThinking && !expanded;
 
   const handleToggle = () => {
     if (!isInteractive) return;
@@ -301,71 +294,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
         </span>
       </button>
 
-      {/* Smooth collapsible Gemini Web-style vertical live progress rail */}
-      <div
-        className="cca-accordion cca-gemini-accordion"
-        data-open={showPreview ? 'true' : 'false'}
-        aria-hidden={!showPreview}
-      >
-        <div className="cca-accordion-inner">
-          <div
-            className="cca-gemini-preview"
-            role="status"
-            aria-live="polite"
-            onClick={handleToggle}
-          >
-            <div className="cca-gemini-live-rail">
-              {hasSteps && (
-                <div className="cca-gemini-steps cca-gemini-steps-live">
-                  {stepList.slice(-4).map((s) => {
-                    const stepDur =
-                      typeof s.endedAt === 'number' && s.endedAt > s.startedAt
-                        ? formatSeconds(s.endedAt - s.startedAt)
-                        : '';
-                    return (
-                      <div key={s.id} className="cca-gemini-step-row" data-status={s.status}>
-                        <span className="cca-gemini-step-node" aria-hidden="true">
-                          {s.status === 'running' ? (
-                            <span className="cca-gemini-step-dot" />
-                          ) : s.status === 'interrupted' ? (
-                            <XCircle size={11} className="text-[var(--text-faint)]" />
-                          ) : (
-                            <Check size={10.5} className="text-[var(--ok)]" strokeWidth={2.6} />
-                          )}
-                        </span>
-                        <span className="min-w-0 flex-1 flex items-baseline gap-1.5">
-                          <span className={`truncate ${s.status === 'running' ? 'text-[var(--text)] font-medium' : 'text-[var(--text-muted)]'}`}>
-                            {s.label}
-                          </span>
-                          {s.detail && (
-                            <span className="text-[var(--text-faint)] truncate text-[11px]">
-                              {s.detail}
-                            </span>
-                          )}
-                        </span>
-                        {stepDur && (
-                          <span className="text-[11px] text-[var(--text-faint)] tabular shrink-0">
-                            {stepDur}
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-              {trimmedDisplayed ? (
-                <div ref={tickerRef} className="cca-gemini-ticker">
-                  {trimmedDisplayed}
-                </div>
-              ) : !hasSteps ? (
-                <div className="cca-gemini-preview-hint">正在分析上下文并组织思路…</div>
-              ) : null}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Expandable full thinking drawer */}
+      {/* Single truly collapsible thinking drawer (works both during streaming and after completion) */}
       <div
         id={panelId}
         className="cca-accordion cca-gemini-accordion"
@@ -389,7 +318,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
                             ? formatSeconds(s.endedAt - s.startedAt)
                             : '';
                         return (
-                          <div key={s.id} className="cca-gemini-step-row" data-status={s.status}>
+                          <div key={s.id} className="cca-gemini-step-row cca-think-headline-swap" data-status={s.status}>
                             <span className="cca-gemini-step-node" aria-hidden="true">
                               {s.status === 'running' ? (
                                 <span className="cca-gemini-step-dot" />
@@ -400,7 +329,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
                               )}
                             </span>
                             <span className="min-w-0 flex-1 flex items-baseline gap-1.5">
-                              <span className="truncate text-[var(--text)]/90 font-medium">
+                              <span className={`truncate ${s.status === 'running' ? 'text-[var(--text)] font-medium' : 'text-[var(--text)]/85'}`}>
                                 {s.label}
                               </span>
                               {s.detail && (
@@ -445,21 +374,25 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
               )}
             </div>
 
-            {hasThinkingText && (
+            {hasDetails && (
               <div className="cca-gemini-footer">
                 <span className="text-[11px] text-[var(--text-faint)] tabular">
-                  {charCount} 字{secLabel ? ` · ${secLabel}` : ''}
+                  {hasThinkingText
+                    ? `${charCount} 字${secLabel ? ` · ${secLabel}` : ''}`
+                    : `${stepList.length} 步${secLabel ? ` · ${secLabel}` : ''}`}
                 </span>
                 <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={handleCopyThoughts}
-                    className="cca-gemini-footer-btn"
-                    aria-label={copied ? '已复制思路' : '复制思路'}
-                  >
-                    {copied ? <Check size={11.5} /> : <Copy size={11.5} />}
-                    <span>{copied ? '已复制' : '复制思路'}</span>
-                  </button>
+                  {hasThinkingText && (
+                    <button
+                      type="button"
+                      onClick={handleCopyThoughts}
+                      className="cca-gemini-footer-btn"
+                      aria-label={copied ? '已复制思路' : '复制思路'}
+                    >
+                      {copied ? <Check size={11.5} /> : <Copy size={11.5} />}
+                      <span>{copied ? '已复制' : '复制思路'}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleToggle}

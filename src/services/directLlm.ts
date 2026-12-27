@@ -1,8 +1,8 @@
 import { ccaBridge, isNativeAndroid } from '../bridge/ccaBridge';
 import { ZEST_VOICE_SKILL_PROMPT } from '../data/personaSkill';
 import { normalizeChatCompletionsUrl, resolveActiveChatLlm } from '../data/providers';
-import { isWeChatEvent } from './actions';
-import { executeBuiltinTool, isBuiltinTool, type BuiltinToolExecContext } from './builtinTools';
+import { isWeChatEvent, aggregateActivePickups } from './actions';
+import { describeBuiltinToolStep, executeBuiltinTool, isBuiltinTool, type BuiltinToolExecContext } from './builtinTools';
 import { buildMemoryPromptSection, loadMemoryStore } from './memoryEngine';
 import { callMcpTool } from './mcpClient';
 import { formatReplyQuotePrompt } from './messageActions';
@@ -41,6 +41,7 @@ export interface LivePhoneContext {
   location?: PhoneLocation;
   nowPlaying?: NowPlayingInfo;
   shipments?: ShipmentItem[];
+  collectedPickups?: string[];
   connectorSections?: ConnectorContextSection[];
   activeMcpServices?: Array<{ id: string; name: string; category: string; access: string }>;
   mcpTools?: McpToolDefinition[];
@@ -52,6 +53,9 @@ export interface StreamCallbacks {
   onDelta: (text: string) => void;
   onThinkingDelta?: (text: string) => void;
   onStep?: (step: ThinkingStep) => void;
+  onFoldInterimToThinking?: (interimText: string) => void;
+  onReplaceContent?: (newContent: string) => void;
+  onTruncated?: () => void;
   onConfirmTool?: (confirm: Omit<PendingMcpConfirm, 'resolve'>) => Promise<boolean>;
   onDone: () => void;
   onError: (message: string) => void;
@@ -86,9 +90,10 @@ function buildSystemPrompt(settings: CcaSettings, liveContext?: LivePhoneContext
     '- 倒计时: {"type":"timer","seconds":600,"message":"煮面"}',
     '- 加日历: {"type":"calendar_create","title":"开会","location":"线上","startIso":"2026-12-27T10:00:00+08:00","endIso":"2026-12-27T11:00:00+08:00"}',
     '- 锁屏提醒: {"type":"notify","title":"取快递","body":"东门驿站 4-2-108","delayMinutes":30,"urgent":false}',
-    '- 主动记下并临近提醒（纯手机原生闹钟执行）: {"type":"remind_track","title":"周五还信用卡","dueAt":"2026-12-30T10:00:00+08:00","leadMinutes":[1440,60],"repeat":"none","category":"bill","note":"留足余额"}',
-    '- 添加/完成近期计划: {"type":"plan_add","title":"整理报销发票","timeframe":"本周","note":"先汇总电子发票"} / {"type":"plan_complete","title":"整理报销发票"}',
-    '- 添加取件/取餐/快递: {"type":"pickup_add","kind":"parcel","pickupCode":"6759","carrierName":"驿小哥","station":"东二门驿站","label":"耳机"}',
+    '- 主动记下并临近提醒（纯手机原生闹钟执行，同名自动原地更新）: {"type":"remind_track","title":"周五还信用卡","dueAt":"2026-12-30T10:00:00+08:00","leadMinutes":[1440,60],"repeat":"none","category":"bill","note":"留足余额"}',
+    '- 修改/完成/删除已有提醒: {"type":"remind_update","id":"rem-xxx","matchTitle":"拿快递","dueAt":"2026-12-27T23:00:00+08:00"} / {"type":"remind_complete","id":"rem-xxx","title":"拿快递"} / {"type":"remind_delete","id":"rem-xxx","title":"拿快递"}',
+    '- 添加/修改/完成/删除近期计划: {"type":"plan_add","title":"整理报销发票","timeframe":"本周","note":"先汇总电子发票"} / {"type":"plan_update","id":"plan-xxx","matchTitle":"整理","timeframe":"下周"} / {"type":"plan_complete","title":"整理报销发票"} / {"type":"plan_delete","id":"plan-xxx","title":"整理报销发票"}',
+    '- 添加/标记已取件/快递: {"type":"pickup_add","kind":"parcel","pickupCode":"6759","carrierName":"驿小哥","station":"东二门驿站","label":"耳机"} / {"type":"pickup_collect","pickupCode":"6759"}',
     '- 拉起 App: {"type":"deeplink","label":"打开美团","url":"imeituan://www.meituan.com/home","fallbackUrl":"https://www.meituan.com"}',
     '- 真机无障碍代点单（咖啡/奶茶/外卖，结算页硬熔断交回用户付款）: {"type":"phone_order","brand":"瑞幸咖啡","store":"西铁营店","item":"小黄油拿铁","specs":"热、少甜","channel":"auto","label":"代点瑞幸 · 小黄油拿铁","detail":"自动选店加购，结算页交由你付款"}',
     '- 高德导航路线: {"type":"amap_route","destination":"虹桥火车站","mode":"transit","dlat":31.1941,"dlon":121.3189,"label":"高德地铁 · 虹桥火车站"}',
@@ -110,10 +115,19 @@ function buildSystemPrompt(settings: CcaSettings, liveContext?: LivePhoneContext
     '  `{"type":"plugin_save","id":"english-slug","name":"插件名","description":"简介","icon":"🍊","placement":"page","permissions":["notify"],"html":"<style>...</style><div>...</div><script>...</script>"}`',
     '- 删除插件兜底: `{"type":"plugin_delete","id":"english-slug"}`',
     '',
-    '【内置工具 & 直连生活 MCP】',
-    '- 你拥有内置工具：`zest_web_search`（实时联网搜索）、`zest_read_webpage`（读取网页链接正文）、`zest_ledger_query`（查询手机本地账本与消费统计）、`zest_plugin_list` / `zest_plugin_save` / `zest_plugin_delete`（查看、创建/更新、删除本地插件）。遇到时效性问题先搜，用户发来链接先读，问花销统计先查账本，做插件或查插件直接调插件工具。',
+    '【内置工具（优先调用！查/改/删全部本地模块）】',
+    '- 你拥有完整的本地读写工具：',
+    '  - 近期惦记：`zest_reminder_list` / `zest_reminder_upsert`（原地修改必须传 id 或 matchTitle）/ `zest_reminder_complete` / `zest_reminder_delete`',
+    '  - 近期计划：`zest_plan_list` / `zest_plan_upsert` / `zest_plan_complete` / `zest_plan_delete`',
+    '  - 取件与快递：`zest_pickup_list`（与界面 1:1 一致，含短信取件码）/ `zest_pickup_add` / `zest_pickup_mark_collected`',
+    '  - 日历/闹钟/提醒：`zest_calendar_list` / `zest_calendar_create` / `zest_alarm_set` / `zest_timer_set` / `zest_notify_schedule`',
+    '  - 本地账本：`zest_ledger_query` / `zest_ledger_add` / `zest_ledger_delete`',
+    '  - 主动关怀与记忆：`zest_proactive_get` / `zest_proactive_update` / `zest_memory_list` / `zest_memory_save` / `zest_memory_forget`',
+    '  - 插件生态：`zest_plugin_list` / `zest_plugin_get`（改已有插件前必调）/ `zest_plugin_save` / `zest_plugin_delete` / `zest_plugin_data_get` / `zest_plugin_data_set`',
+    '  - 联网与阅读：`zest_web_search` / `zest_read_webpage`',
+    '- **严禁只在嘴里说「已改好/已保存」而不调用工具或输出 `cca-action`！** 修改「近期惦记」必须调用 `zest_reminder_upsert`（或输出 `remind_update` 动作块）；核对取件码先调 `zest_pickup_list`；修改已有插件先调 `zest_plugin_get` 看源码再调 `zest_plugin_save`。',
     '- 若用户请求打车、点瑞幸/麦当劳、查航班/机酒/快递且已绑定对应直连工具，直接调用 MCP 工具获取真实数据。任何正式下单、叫车或取消操作前，必须先等用户确认。',
-    '- 只有确实需要触发动作/记记忆/建插件时才输出 `cca-action`；不要编造不存在的短信、天气或日历记录。',
+    '- 只有确实需要触发动作/记记忆/建插件时才输出 `cca-action`；不要编造不存在的短信、天气、插件或日历记录。',
   ].join('\n');
 
   return [soul, ZEST_VOICE_SKILL_PROMPT, memBlock, actionGuide].filter(Boolean).join('\n\n');
@@ -134,16 +148,20 @@ function buildDynamicContext(liveContext?: LivePhoneContext): string {
     .map((e) => `- [${fmtShort(e.startMs)}] ${e.title}${e.location ? `（${e.location}）` : ''}`);
   const activeRem = liveContext.reminders
     .filter((r) => r.status === 'active')
-    .slice(0, 8)
-    .map((r) => `- [${fmtShort(r.dueAt)}] ${r.title}${r.note ? `（${r.note}）` : ''}`);
+    .slice(0, 12)
+    .map((r) => `- [id=${r.id} | ${fmtShort(r.dueAt)}] ${r.title}${r.note ? `（${r.note}）` : ''}`);
   const activePlans = (liveContext.plans || [])
     .filter((p) => p.status === 'active')
-    .slice(0, 10)
-    .map((p) => `- ${p.timeframe ? `[${p.timeframe}] ` : ''}${p.title}${p.note ? `（${p.note}）` : ''}`);
-  const activeShipments = (liveContext.shipments || [])
-    .filter((s) => s.status !== 'signed')
-    .slice(0, 8)
-    .map((s) => `- [${s.statusLabel}] ${s.label || s.carrierName}${s.pickupCode ? ` · 取件码 ${s.pickupCode}` : ''}${s.station ? ` · ${s.station}` : ''}`);
+    .slice(0, 12)
+    .map((p) => `- [id=${p.id}${p.timeframe ? ` | ${p.timeframe}` : ''}] ${p.title}${p.note ? `（${p.note}）` : ''}`);
+  const activePickups = aggregateActivePickups(
+    liveContext.events,
+    liveContext.shipments || [],
+    liveContext.collectedPickups || []
+  ).slice(0, 12);
+  const pickupLines = activePickups.map(
+    (s) => `- [id=${s.id} | ${s.statusLabel || '待取件'}] ${s.code ? `取件码 ${s.code}` : `单号 ${s.trackingNo || ''}`} · ${s.carrier}${s.station ? ` · ${s.station}` : ''}${s.label ? ` · ${s.label}` : ''}`
+  );
 
   parts.push(
     [
@@ -153,7 +171,7 @@ function buildDynamicContext(liveContext?: LivePhoneContext): string {
       `未来 7 天日历：\n${upcomingCal.length > 0 ? upcomingCal.join('\n') : '暂无日程'}`,
       `待办提醒：\n${activeRem.length > 0 ? activeRem.join('\n') : '暂无'}`,
       `近期计划：\n${activePlans.length > 0 ? activePlans.join('\n') : '暂无'}`,
-      `在途与待取快递：\n${activeShipments.length > 0 ? activeShipments.join('\n') : '暂无'}`,
+      `待取件/取餐/快递（共 ${activePickups.length} 条，与动态页卡片一致）：\n${pickupLines.length > 0 ? pickupLines.join('\n') : '暂无'}`,
     ].filter(Boolean).join('\n')
   );
 
@@ -183,9 +201,72 @@ function buildDynamicContext(liveContext?: LivePhoneContext): string {
   return parts.join('\n\n');
 }
 
+export const VALID_CCA_ACTION_TYPES: ReadonlySet<string> = new Set([
+  'alarm',
+  'timer',
+  'calendar_create',
+  'notify',
+  'deeplink',
+  'remind_track',
+  'remind_update',
+  'remind_complete',
+  'remind_delete',
+  'plan_add',
+  'plan_update',
+  'plan_complete',
+  'plan_delete',
+  'pickup_add',
+  'pickup_collect',
+  'proactive_config',
+  'amap_route',
+  'ride_hail',
+  'media_control',
+  'phone_order',
+  'phone_task',
+  'memory_save',
+  'memory_forget',
+  'plugin_save',
+  'plugin_delete',
+  'ledger_add',
+]);
+
+const LENGTH_LIMIT_NOTICE_RE = /\n*\s*(?:⚠️?\s*)?This reply is incomplete because it reached the length limit[^\n]*/gi;
+
+export function stripLengthLimitNotice(text: string): { text: string; hadNotice: boolean } {
+  const s = String(text || '');
+  LENGTH_LIMIT_NOTICE_RE.lastIndex = 0;
+  if (!LENGTH_LIMIT_NOTICE_RE.test(s)) return { text: s, hadNotice: false };
+  LENGTH_LIMIT_NOTICE_RE.lastIndex = 0;
+  return { text: s.replace(LENGTH_LIMIT_NOTICE_RE, '').trimEnd(), hadNotice: true };
+}
+
 export function stripIncompleteActionFence(text: string): string {
-  const idx = text.indexOf('```cca-action');
-  return idx >= 0 ? text.slice(0, idx).trimEnd() : text;
+  // Always hide unclosed cca-action / zest-action fences immediately
+  const explicitMatch = text.match(/```(?:cca-action|zest-action)\b/i);
+  if (explicitMatch && explicitMatch.index !== undefined) {
+    return text.slice(0, explicitMatch.index).trimEnd();
+  }
+  // Hide unclosed ```json or bare ``` fences ONLY when content looks like a Zest action object
+  const openFenceRe = /```(?:json)?[ \t]*\r?\n([\s\S]*)$/i;
+  const openM = openFenceRe.exec(text);
+  if (openM && openM.index !== undefined) {
+    const body = openM[1];
+    // Only consider if unclosed (no closing ``` yet)
+    if (!body.includes('```')) {
+      const trimmedBody = body.trimStart();
+      if (/^(?:\[\s*)?\{\s*"type"\s*:\s*"$/.test(trimmedBody) || /^(?:\[\s*)?\{\s*"type"\s*:\s*"([a-z_]*)$/.test(trimmedBody)) {
+        // Still typing `"type": "` — peek safely
+        const partialType = trimmedBody.match(/"type"\s*:\s*"([a-z_]*)$/)?.[1] || '';
+        const couldMatch = !partialType || Array.from(VALID_CCA_ACTION_TYPES).some((t) => t.startsWith(partialType));
+        if (couldMatch) return text.slice(0, openM.index).trimEnd();
+      }
+      const typeM = trimmedBody.match(/^(?:\[\s*)?\{\s*"type"\s*:\s*"([a-z_]+)"/i);
+      if (typeM && VALID_CCA_ACTION_TYPES.has(typeM[1])) {
+        return text.slice(0, openM.index).trimEnd();
+      }
+    }
+  }
+  return stripLengthLimitNotice(text).text;
 }
 
 function repairLlmJson(raw: string): string {
@@ -280,7 +361,12 @@ export function tryParseActionJson(raw: string): CcaAction[] {
     const list = Array.isArray(parsed) ? parsed : [parsed];
     return list.filter(
       (item): item is CcaAction =>
-        Boolean(item && typeof item === 'object' && typeof (item as { type?: unknown }).type === 'string')
+        Boolean(
+          item &&
+            typeof item === 'object' &&
+            typeof (item as { type?: unknown }).type === 'string' &&
+            VALID_CCA_ACTION_TYPES.has((item as { type: string }).type)
+        )
     );
   };
   try {
@@ -297,22 +383,43 @@ export function tryParseActionJson(raw: string): CcaAction[] {
   return recovered ? [recovered] : [];
 }
 
-export function parseCcaActions(content: string): { cleanText: string; actions: CcaAction[] } {
+export function parseCcaActions(content: string): { cleanText: string; actions: CcaAction[]; hadLengthNotice?: boolean } {
   const actions: CcaAction[] = [];
-  const closedRegex = /```cca-action\s*([\s\S]*?)```/gi;
-  let cleanText = content.replace(closedRegex, (_, raw: string) => {
-    actions.push(...tryParseActionJson(raw));
-    return '';
-  });
-  const unclosedRegex = /```cca-action\s*([\s\S]*)$/i;
-  if (unclosedRegex.test(cleanText)) {
-    cleanText = cleanText.replace(unclosedRegex, (_, raw: string) => {
+  const { text: withoutNotice, hadNotice } = stripLengthLimitNotice(content);
+  const closedRegex = /```([a-zA-Z0-9_-]*)[ \t]*\r?\n([\s\S]*?)```/g;
+  let cleanText = withoutNotice.replace(closedRegex, (fullMatch, lang: string, raw: string) => {
+    const normLang = String(lang || '').trim().toLowerCase();
+    if (normLang === 'cca-action' || normLang === 'zest-action') {
       actions.push(...tryParseActionJson(raw));
       return '';
-    });
+    }
+    if (normLang === 'json' || normLang === '') {
+      const parsed = tryParseActionJson(raw);
+      if (parsed.length > 0) {
+        actions.push(...parsed);
+        return '';
+      }
+    }
+    return fullMatch;
+  });
+  const unclosedRegex = /```([a-zA-Z0-9_-]*)[ \t]*\r?\n([\s\S]*)$/i;
+  const unclosedM = unclosedRegex.exec(cleanText);
+  if (unclosedM) {
+    const normLang = String(unclosedM[1] || '').trim().toLowerCase();
+    const raw = unclosedM[2];
+    if (normLang === 'cca-action' || normLang === 'zest-action') {
+      actions.push(...tryParseActionJson(raw));
+      cleanText = cleanText.slice(0, unclosedM.index);
+    } else if (normLang === 'json' || normLang === '') {
+      const parsed = tryParseActionJson(raw);
+      if (parsed.length > 0) {
+        actions.push(...parsed);
+        cleanText = cleanText.slice(0, unclosedM.index);
+      }
+    }
   }
   cleanText = cleanText.replace(/\n{3,}/g, '\n\n').trim();
-  return { cleanText, actions };
+  return { cleanText, actions, ...(hadNotice ? { hadLengthNotice: true } : {}) };
 }
 
 function createThinkTagSplitter(onText: (s: string) => void, onThink: (s: string) => void) {
@@ -444,11 +551,14 @@ export async function testLlmConnection(cfg: LlmRuntimeConfig): Promise<{ ok: bo
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
   try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
     const resp = isNativeAndroid
       ? await ccaBridge.nativeHttpRequest({ url, method: 'POST', headers, body, timeoutMs: 15_000 })
-      : await fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(15_000) }).then(async (r) => ({
+      : await fetch(url, { method: 'POST', headers, body, signal: controller.signal }).then(async (r) => ({
           ok: r.ok, status: r.status, text: await r.text(),
-        }));
+        })).finally(() => clearTimeout(timer));
+    if (isNativeAndroid) clearTimeout(timer);
     if (!resp.ok) {
       return { ok: false, message: `HTTP ${resp.status}：${String(resp.text || '').slice(0, 100)}` };
     }
@@ -473,7 +583,7 @@ async function runSingleStreamTurn(
   onThink: (s: string) => void,
   abortHooks: Array<() => void>,
   onStep?: (step: ThinkingStep) => void
-): Promise<{ content: string; toolCalls: RawToolCall[]; error?: string }> {
+): Promise<{ content: string; toolCalls: RawToolCall[]; finishReason?: string; error?: string }> {
   const url = normalizeChatCompletionsUrl(cfg.baseUrl);
   const payload: Record<string, unknown> = {
     model: cfg.model,
@@ -489,6 +599,7 @@ async function runSingleStreamTurn(
   const bodyJson = JSON.stringify(payload);
   let sseBuf = '';
   let contentAcc = '';
+  let finishReason: string | undefined;
   const toolCallsMap = new Map<number, RawToolCall>();
 
   const processChunk = (chunk: string) => {
@@ -502,7 +613,11 @@ async function runSingleStreamTurn(
       if (!data || data === '[DONE]') continue;
       try {
         const parsed = JSON.parse(data);
-        const delta = parsed?.choices?.[0]?.delta;
+        const choice = parsed?.choices?.[0];
+        if (typeof choice?.finish_reason === 'string' && choice.finish_reason) {
+          finishReason = choice.finish_reason;
+        }
+        const delta = choice?.delta;
         if (!delta) continue;
         const thinkChunk =
           (typeof delta.reasoning_content === 'string' && delta.reasoning_content) ||
@@ -556,7 +671,7 @@ async function runSingleStreamTurn(
     return new Promise((resolve) => {
       const handles: Array<{ remove: () => Promise<void> }> = [];
       let settled = false;
-      const finish = (res: { content: string; toolCalls: RawToolCall[]; error?: string }) => {
+      const finish = (res: { content: string; toolCalls: RawToolCall[]; finishReason?: string; error?: string }) => {
         if (settled) return;
         settled = true;
         for (const h of handles) h.remove().catch(() => {});
@@ -564,7 +679,7 @@ async function runSingleStreamTurn(
       };
       abortHooks.push(() => {
         ccaBridge.llmAbortStream({ requestId }).catch(() => {});
-        finish({ content: contentAcc, toolCalls: [] });
+        finish({ content: contentAcc, toolCalls: [], finishReason });
       });
 
       (async () => {
@@ -574,7 +689,7 @@ async function runSingleStreamTurn(
         }));
         handles.push(await ccaBridge.addListener('llmDone', (ev) => {
           if (ev.requestId !== requestId) return;
-          finish({ content: contentAcc, toolCalls: Array.from(toolCallsMap.values()) });
+          finish({ content: contentAcc, toolCalls: Array.from(toolCallsMap.values()), finishReason });
         }));
         handles.push(await ccaBridge.addListener('llmError', (ev) => {
           if (ev.requestId !== requestId) return;
@@ -606,7 +721,7 @@ async function runSingleStreamTurn(
       if (done) break;
       processChunk(decoder.decode(value, { stream: true }));
     }
-    return { content: contentAcc, toolCalls: Array.from(toolCallsMap.values()) };
+    return { content: contentAcc, toolCalls: Array.from(toolCallsMap.values()), finishReason };
   } catch (err) {
     if (abortedRef.value) return { content: contentAcc, toolCalls: [] };
     return { content: contentAcc, toolCalls: [], error: err instanceof Error ? err.message : '网络请求失败' };
@@ -650,7 +765,9 @@ export function streamOpenClawChat(
       });
     }
 
-    for (let round = 0; round < 5; round++) {
+    let autoContinueCount = 0;
+    let combinedAnswer = '';
+    for (let round = 0; round < 8; round++) {
       if (abortedRef.value) return;
       const turnStepId = `llm-turn-${round}`;
       const turnStart = Date.now();
@@ -690,11 +807,44 @@ export function streamOpenClawChat(
       }
       if (!res.toolCalls || res.toolCalls.length === 0) {
         splitter.flush();
+        const { text: cleanedTurn, hadNotice } = stripLengthLimitNotice(res.content);
+        if (hadNotice) {
+          callbacks.onReplaceContent?.(combinedAnswer + cleanedTurn);
+        }
+        const hitLength = res.finishReason === 'length' || hadNotice;
+        if (hitLength && cleanedTurn.trim().length > 0 && autoContinueCount < 2) {
+          autoContinueCount += 1;
+          combinedAnswer += cleanedTurn;
+          const contStepId = `auto-continue-${autoContinueCount}`;
+          const contStart = Date.now();
+          callbacks.onStep?.({
+            id: contStepId,
+            kind: 'think',
+            label: '内容较长，正在无缝续写…',
+            status: 'running',
+            startedAt: contStart,
+          });
+          apiMessages.push({ role: 'assistant', content: cleanedTurn });
+          apiMessages.push({
+            role: 'user',
+            content: '请紧接上文中断的地方无缝继续输出，不要重复已写的内容，也不要额外解释。',
+          });
+          continue;
+        }
+        if (hitLength) {
+          callbacks.onTruncated?.();
+        }
         callbacks.onDone();
         return;
       }
 
-      // Function calling loop for direct remote MCP tools
+      // Fold interim narration ("我先看看手机里...") into thinking so the main bubble stays crisp
+      if (res.content && res.content.trim()) {
+        splitter.flush();
+        callbacks.onFoldInterimToThinking?.(res.content.trim());
+      }
+
+      // Function calling loop for builtin & direct remote MCP tools
       apiMessages.push({
         role: 'assistant',
         content: res.content || null,
@@ -716,13 +866,16 @@ export function streamOpenClawChat(
         try { args = JSON.parse(tc.arguments || '{}'); } catch {}
 
         const stepId = `mcp-${Date.now()}-${tc.index}`;
+        const stepStart = Date.now();
+        const isBuiltin = isBuiltinTool(def);
+        const liveLabel = isBuiltin ? describeBuiltinToolStep(def.toolName, args) : `调用 ${def.serverName}`;
         callbacks.onStep?.({
           id: stepId,
           kind: 'tool',
-          label: `调用 ${def.serverName}`,
+          label: liveLabel,
           detail: def.toolName,
           status: 'running',
-          startedAt: Date.now(),
+          startedAt: stepStart,
         });
 
         let approved = true;
@@ -737,21 +890,21 @@ export function streamOpenClawChat(
         }
 
         if (!approved) {
-          callbacks.onStep?.({ id: stepId, kind: 'tool', label: `已取消 ${def.serverName}`, status: 'done', startedAt: Date.now(), endedAt: Date.now() });
+          callbacks.onStep?.({ id: stepId, kind: 'tool', label: `已取消 ${def.serverName}`, status: 'done', startedAt: stepStart, endedAt: Date.now() });
           apiMessages.push({ role: 'tool', tool_call_id: callId, content: '用户已取消本次操作，请不要再重复调用，友好告知用户即可。' });
           continue;
         }
 
-        const toolRes = isBuiltinTool(def)
+        const toolRes = isBuiltin
           ? await executeBuiltinTool(def, args, liveContext?.builtinToolCtx || { connectors: [] })
           : await callMcpTool(def, args);
         callbacks.onStep?.({
           id: stepId,
           kind: 'tool',
-          label: `${def.serverName} 返回结果`,
+          label: isBuiltin ? liveLabel.replace(/^正在/, '已完成：') : `${def.serverName} 返回结果`,
           detail: def.toolName,
           status: 'done',
-          startedAt: Date.now(),
+          startedAt: stepStart,
           endedAt: Date.now(),
         });
         apiMessages.push({ role: 'tool', tool_call_id: callId, content: toolRes.text });

@@ -106,7 +106,33 @@ export const CCA_SDK_SOURCE = `
     reminders: {
       list: function () { return call('reminders.list', {}); },
       add: function (opts) { return call('reminders.add', opts || {}); },
-      complete: function (id) { return call('reminders.complete', { id: String(id || '') }); }
+      update: function (id, patch) { return call('reminders.update', mergeOpts({ id: String(id || '') }, patch)); },
+      complete: function (id) { return call('reminders.complete', { id: String(id || '') }); },
+      delete: function (id) { return call('reminders.delete', { id: String(id || '') }); }
+    },
+    plans: {
+      list: function () { return call('plans.list', {}); },
+      add: function (opts) { return call('plans.add', opts || {}); },
+      update: function (id, patch) { return call('plans.update', mergeOpts({ id: String(id || '') }, patch)); },
+      complete: function (id) { return call('plans.complete', { id: String(id || '') }); },
+      delete: function (id) { return call('plans.delete', { id: String(id || '') }); }
+    },
+    pickups: {
+      list: function () { return call('pickups.list', {}); },
+      add: function (opts) { return call('pickups.add', opts || {}); },
+      collect: function (opts) { return call('pickups.collect', opts || {}); }
+    },
+    ledger: {
+      query: function (opts) { return call('ledger.query', opts || {}); },
+      add: function (opts) { return call('ledger.add', opts || {}); }
+    },
+    bus: {
+      emit: function (topic, payload, opts) { return call('plugins.emit', mergeOpts({ topic: String(topic || ''), payload: payload }, opts)); },
+      on: onEvent,
+      off: offEvent
+    },
+    capabilities: {
+      list: function () { return call('capabilities.list', {}); }
     },
     tasks: {
       list: function () { return call('tasks.list', {}); },

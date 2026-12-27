@@ -8,6 +8,7 @@ import type {
   ThemeMode,
 } from '../../types/cca';
 import { buildPluginSrcdoc } from './buildSrcdoc';
+import { subscribeBusEvent } from './capabilityBus';
 import { handlePluginCall, type PluginChatOptions } from './host';
 
 export interface HostPushEvent {
@@ -30,7 +31,11 @@ interface PluginFrameProps {
   onSendChat?: (prompt: string, opts?: PluginChatOptions) => void;
   onNavigate?: (target: string) => void;
   onRefreshReminders?: () => Promise<void>;
+  onRefreshPlans?: () => Promise<void>;
+  onRefreshPickups?: () => Promise<void>;
+  onMarkPickupCollected?: (eventId: string, code?: string) => void;
   onRefreshTasks?: () => Promise<void>;
+  collectedPickups?: string[];
   subscribeHostEvents?: (listener: (ev: HostPushEvent) => void) => () => void;
 }
 
@@ -50,7 +55,11 @@ export const PluginFrame: React.FC<PluginFrameProps> = ({
   onSendChat,
   onNavigate,
   onRefreshReminders,
+  onRefreshPlans,
+  onRefreshPickups,
+  onMarkPickupCollected,
   onRefreshTasks,
+  collectedPickups,
   subscribeHostEvents,
 }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -78,6 +87,14 @@ export const PluginFrame: React.FC<PluginFrameProps> = ({
   navigateRef.current = onNavigate;
   const refreshRemindersRef = useRef(onRefreshReminders);
   refreshRemindersRef.current = onRefreshReminders;
+  const refreshPlansRef = useRef(onRefreshPlans);
+  refreshPlansRef.current = onRefreshPlans;
+  const refreshPickupsRef = useRef(onRefreshPickups);
+  refreshPickupsRef.current = onRefreshPickups;
+  const markPickupCollectedRef = useRef(onMarkPickupCollected);
+  markPickupCollectedRef.current = onMarkPickupCollected;
+  const collectedPickupsRef = useRef(collectedPickups);
+  collectedPickupsRef.current = collectedPickups;
   const refreshTasksRef = useRef(onRefreshTasks);
   refreshTasksRef.current = onRefreshTasks;
 
@@ -86,6 +103,31 @@ export const PluginFrame: React.FC<PluginFrameProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [plugin.id, plugin.version, plugin.updatedAt, theme, mode]
   );
+
+  useEffect(() => {
+    const unsubBus = subscribeBusEvent('*', (busEv) => {
+      const curPlugin = pluginRef.current;
+      // Always deliver domain changes for modules the plugin has permission to read,
+      // or explicit plugins.bridge events when approved.
+      if (busEv.topic === 'plugins.changed') {
+        // allowed
+      } else if (busEv.topic.startsWith('reminders.') || busEv.topic.startsWith('plans.')) {
+        if (!curPlugin.approvedPermissions.includes('reminders')) return;
+      } else if (busEv.topic.startsWith('pickups.')) {
+        if (!curPlugin.approvedPermissions.includes('inbox.read')) return;
+      } else if (!busEv.topic.startsWith('ledger.')) {
+        if (!curPlugin.approvedPermissions.includes('plugins.bridge')) return;
+      }
+      const win = iframeRef.current?.contentWindow;
+      if (!win) return;
+      try {
+        win.postMessage({ __cca: 1, type: 'event', event: busEv.topic, payload: busEv.payload }, '*');
+      } catch {
+        // Ignore disposed iframe
+      }
+    });
+    return unsubBus;
+  }, []);
 
   useEffect(() => {
     if (!subscribeHostEvents) return;
@@ -140,11 +182,15 @@ export const PluginFrame: React.FC<PluginFrameProps> = ({
           installedPlugins: installedPluginsRef.current,
           reminders: remindersRef.current,
           tasks: tasksRef.current,
+          collectedPickups: collectedPickupsRef.current,
           onToast: toastRef.current,
           onRefreshInbox: refreshInboxRef.current,
           onSendChat: sendChatRef.current,
           onNavigate: navigateRef.current,
           onRefreshReminders: refreshRemindersRef.current,
+          onRefreshPlans: refreshPlansRef.current,
+          onRefreshPickups: refreshPickupsRef.current,
+          onMarkPickupCollected: markPickupCollectedRef.current,
           onRefreshTasks: refreshTasksRef.current,
         }
       )

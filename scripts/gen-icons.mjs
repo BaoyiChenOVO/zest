@@ -96,7 +96,9 @@ function renderOrangeMascot(size, { mode = 'square', transparent = false, scale 
       // Background mask
       if (!transparent) {
         let maskA = 1;
-        if (mode === 'round') {
+        if (mode === 'opaque') {
+          maskA = 1;
+        } else if (mode === 'round') {
           maskA = 1 - smoothstep(-1.5, 1.5, Math.hypot(ux - 256, uy - 256) - 248);
         } else if (mode === 'square') {
           maskA = 1 - smoothstep(-1.5, 1.5, sdRoundedBox(ux, uy, 256, 256, 244, 244, 108));
@@ -224,4 +226,10 @@ for (const [folder, iconSize, fgSize] of DENSITIES) {
   fs.writeFileSync(path.join(dir, 'ic_launcher_foreground.png'), renderOrangeMascot(fgSize, { transparent: true, scale: 0.68 }));
 }
 
-console.log('[gen-icons] generated cute orange launcher icons for all mipmap densities');
+const publicDir = path.join(root, 'public');
+fs.mkdirSync(publicDir, { recursive: true });
+fs.writeFileSync(path.join(publicDir, 'apple-touch-icon.png'), renderOrangeMascot(180, { mode: 'opaque', scale: 0.88 }));
+fs.writeFileSync(path.join(publicDir, 'icon-192.png'), renderOrangeMascot(192, { mode: 'opaque', scale: 0.88 }));
+fs.writeFileSync(path.join(publicDir, 'icon-512.png'), renderOrangeMascot(512, { mode: 'opaque', scale: 0.88 }));
+
+console.log('[gen-icons] generated launcher icons for all Android mipmap densities and iOS/PWA public icons');
