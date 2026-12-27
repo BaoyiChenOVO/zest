@@ -217,6 +217,70 @@ async function main() {
     assert.equal(ghUpd.sha256, 'deadbeef');
     assert.equal(updater.isRemoteNewer({ versionName: '1.0.0', versionCode: 1, lastUpdateTime: 0 }, ghUpd), true);
 
+    // 6. Test Zest Voice Skill
+    const voicePath = await transpileModule('src/data/personaSkill.ts', tmpDir);
+    const voice = await import(pathToFileURL(voicePath).href);
+    assert.ok(voice.ZEST_VOICE_SKILL_PROMPT.includes('proactive_config'));
+    assert.ok(voice.ZEST_PROACTIVE_VOICE_RULES.length > 30);
+
+    // 7. Test pure-TS md5Hex (RFC 1321 known vector)
+    const httpConnPath = await transpileModule('src/services/connectors/http.ts', tmpDir, [
+      ["'../../bridge/ccaBridge'", "'../../bridge/ccaBridge.mjs'"],
+    ]);
+    const httpConn = await import(pathToFileURL(httpConnPath).href);
+    assert.equal(httpConn.md5Hex('abc'), '900150983cd24fb0d6963f7d28e17f72');
+    assert.equal(httpConn.md5Hex('hello', true), '5D41402ABC4B2A76B9719D911017C592');
+
+    // 8. Test express & travel & food pickup & bill parsing
+    const expressPath = await transpileModule('src/services/connectors/express.ts', tmpDir, [
+      ["'./http'", "'./http.mjs'"],
+    ]);
+    const express = await import(pathToFileURL(expressPath).href);
+    const tracks = express.extractTrackingNumbers('您的顺丰速运单号 SF1234567890123 已发出');
+    assert.equal(tracks.length, 1);
+    assert.equal(tracks[0].carrierCode, 'shunfeng');
+    const food = express.extractFoodPickupFromText('【瑞幸咖啡】您的取餐码：A128，请前往西铁营店取餐');
+    assert.equal(food?.brand, '瑞幸咖啡');
+    assert.equal(food?.code, 'A128');
+    const train = express.extractTravelFromText('【铁路12306】您购买的2026年12月28日14:30 G102次北京南至上海虹桥，检票口12B，05车08A号');
+    assert.equal(train?.kind, 'train');
+    assert.equal(train?.code, 'G102');
+    assert.equal(train?.gate, '12B');
+
+    // Transpile minimal actions stub for smsAnalyzer check
+    const smsSrc = await fs.readFile(path.join(root, 'src/services/smsAnalyzer.ts'), 'utf8');
+    const billFnMatch = smsSrc.match(/export function extractBillDueFromText[\s\S]*?\n\}/);
+    assert.ok(billFnMatch, 'extractBillDueFromText must exist');
+    const billTmp = path.join(tmpDir, 'bill-test.mjs');
+    const billTranspiled = ts.transpileModule(
+      `const OTP_RE = /验证码|OTP/i;\n${billFnMatch[0]}`,
+      { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }
+    );
+    await fs.writeFile(billTmp, billTranspiled.outputText, 'utf8');
+    const billMod = await import(pathToFileURL(billTmp).href);
+    const bill = billMod.extractBillDueFromText('【招商银行】您的信用卡账单已出，最后还款日2026年12月30日，应还人民币1234.56元');
+    assert.equal(bill?.title, '信用卡还款');
+    assert.ok(bill?.note.includes('1234.56'));
+
+    // 9. Test parseAmapIntent
+    const amapPath = await transpileModule('src/services/connectors/amap.ts', tmpDir, [
+      ["'./http'", "'./http.mjs'"],
+    ]);
+    const amap = await import(pathToFileURL(amapPath).href);
+    const rIntent = amap.parseAmapIntent('从望京到虹桥火车站怎么走');
+    assert.equal(rIntent?.kind, 'route');
+    assert.equal(rIntent?.origin, '望京');
+    assert.equal(rIntent?.destination, '虹桥火车站');
+    assert.equal(amap.parseAmapIntent('附近有什么咖啡')?.kind, 'poi');
+    assert.equal(amap.parseAmapIntent('北京明天天气怎么样')?.kind, 'weather');
+
+    // 10. Assert zero switches in ProactiveSettingsView.tsx & zero Cloud Browser references in TasksView.tsx
+    const proactiveUi = await fs.readFile(path.join(root, 'src/components/ProactiveSettingsView.tsx'), 'utf8');
+    assert.ok(!proactiveUi.includes('role="switch"'), 'ProactiveSettingsView must have ZERO role="switch" toggles');
+    assert.ok(!proactiveUi.includes('type="checkbox"'), 'ProactiveSettingsView must have ZERO checkbox toggles');
+    const tasksUi = await fs.readFile(path.join(root, 'src/components/TasksView.tsx'), 'utf8');
+    assert.ok(!tasksUi.includes('实时画面') && !tasksUi.includes('fetchVmStatus'), 'TasksView must have no Cloud Browser VM code');
+
     console.log('ALL_UNIT_TESTS_PASSED');
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });

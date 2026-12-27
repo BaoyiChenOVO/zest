@@ -1,4 +1,5 @@
 import { ccaBridge, isNativeAndroid } from '../bridge/ccaBridge';
+import { ZEST_VOICE_SKILL_PROMPT } from '../data/personaSkill';
 import { normalizeChatCompletionsUrl, resolveActiveChatLlm } from '../data/providers';
 import { isWeChatEvent } from './actions';
 import { buildMemoryPromptSection, loadMemoryStore } from './memoryEngine';
@@ -78,6 +79,7 @@ function buildSystemPrompt(settings: CcaSettings, liveContext?: LivePhoneContext
     '【可执行的手机动作（语言标记必须是 `cca-action`）】',
     '在回复末尾附带 fenced JSON 代码块即可触发本地能力：',
     '- 设闹钟: {"type":"alarm","hour":8,"minute":30,"message":"起床"}（重复传 days: [2,3,4,5,6]）',
+    '- 调整主动关怀与早晚简报（无须让用户去翻开关菜单，直接改时间/开启/关闭/换城市）: {"type":"proactive_config","morningWeatherTime":"07:30","bedtimeTime":"23:00","lunchEnabled":true,"lunchTime":"12:05","hydrationEnabled":false,"coldFrontEnabled":true,"departureAlertEnabled":true,"briefingEnabled":true,"briefingMorningTime":"08:00","briefingEveningTime":"21:00","quietStart":"23:30","quietEnd":"07:30","weatherCity":"北京","summary":"已改成 7:30 看天气"}（只传需要改的字段）',
     '- 倒计时: {"type":"timer","seconds":600,"message":"煮面"}',
     '- 加日历: {"type":"calendar_create","title":"开会","location":"线上","startIso":"2026-12-27T10:00:00+08:00","endIso":"2026-12-27T11:00:00+08:00"}',
     '- 锁屏提醒: {"type":"notify","title":"取快递","body":"东门驿站 4-2-108","delayMinutes":30,"urgent":false}',
@@ -106,7 +108,7 @@ function buildSystemPrompt(settings: CcaSettings, liveContext?: LivePhoneContext
     '- 只有确实需要触发动作/记记忆/建插件时才输出 `cca-action`；不要编造不存在的短信、天气或日历记录。',
   ].join('\n');
 
-  return [soul, memBlock, actionGuide].filter(Boolean).join('\n\n');
+  return [soul, ZEST_VOICE_SKILL_PROMPT, memBlock, actionGuide].filter(Boolean).join('\n\n');
 }
 
 function buildDynamicContext(liveContext?: LivePhoneContext): string {

@@ -50,7 +50,6 @@ interface SideChatWindowProps {
   onMarkActionExecuted: (sideId: string, msgId: string, actionKey: string) => void;
   onPreviewImage: (url: string, alt?: string) => void;
   onOpenModelPicker: () => void;
-  onOpenLinkInVm: (url: string) => void;
   onToast: (msg: string) => void;
 }
 
@@ -75,7 +74,6 @@ interface SideChatBodyProps {
   onMarkActionExecuted: (sideId: string, msgId: string, actionKey: string) => void;
   onPreviewImage: (url: string, alt?: string) => void;
   onOpenModelPicker: () => void;
-  onOpenLinkInVm: (url: string) => void;
   onToast: (msg: string) => void;
   onHappyChange: (happy: boolean) => void;
 }
@@ -97,7 +95,6 @@ const SideChatBody: React.FC<SideChatBodyProps> = ({
   onMarkActionExecuted,
   onPreviewImage,
   onOpenModelPicker,
-  onOpenLinkInVm,
   onToast,
   onHappyChange,
 }) => {
@@ -270,7 +267,6 @@ const SideChatBody: React.FC<SideChatBodyProps> = ({
               onPoke={() => triggerHappy(1500)}
               settings={settings}
               onPreviewImage={onPreviewImage}
-              onOpenLinkInVm={onOpenLinkInVm}
               onMarkActionExecuted={(msgId, actionKey) =>
                 onMarkActionExecuted(sideChat.id, msgId, actionKey)
               }
@@ -343,7 +339,6 @@ export const SideChatWindow: React.FC<SideChatWindowProps> = ({
   onMarkActionExecuted,
   onPreviewImage,
   onOpenModelPicker,
-  onOpenLinkInVm,
   onToast,
 }) => {
   const { mounted, active } = useAnimatedPresence(Boolean(sideChat), 220);
@@ -556,7 +551,6 @@ export const SideChatWindow: React.FC<SideChatWindowProps> = ({
           onMarkActionExecuted={onMarkActionExecuted}
           onPreviewImage={onPreviewImage}
           onOpenModelPicker={onOpenModelPicker}
-          onOpenLinkInVm={onOpenLinkInVm}
           onToast={onToast}
           onHappyChange={setHappyActive}
         />

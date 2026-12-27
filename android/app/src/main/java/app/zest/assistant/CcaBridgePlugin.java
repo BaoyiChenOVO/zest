@@ -2000,9 +2000,21 @@ public class CcaBridgePlugin extends Plugin {
         JSObject config = call.getObject("config", new JSObject());
         String qweatherKey = call.getString("qweatherKey", null);
         String qweatherHost = call.getString("qweatherHost", null);
+        String amapKey = call.getString("amapKey", null);
         double lat = call.getDouble("lat", 0.0);
         double lng = call.getDouble("lng", 0.0);
-        ProactiveAlarmReceiver.saveConfig(getContext(), config, qweatherKey, qweatherHost, lat, lng);
+        String llmUrl = call.getString("llmUrl", null);
+        String llmApiKey = call.getString("llmApiKey", null);
+        String llmModel = call.getString("llmModel", null);
+        String voiceSkill = call.getString("voiceSkill", null);
+        JSObject briefingConfig = call.getObject("briefingConfig", null);
+        JSArray calendarEvents = call.getArray("calendarEvents", null);
+        JSArray plans = call.getArray("plans", null);
+        JSArray anniversaries = call.getArray("anniversaries", null);
+        ProactiveAlarmReceiver.saveConfig(
+            getContext(), config, qweatherKey, qweatherHost, amapKey, lat, lng,
+            llmUrl, llmApiKey, llmModel, voiceSkill, briefingConfig, calendarEvents, plans, anniversaries
+        );
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);

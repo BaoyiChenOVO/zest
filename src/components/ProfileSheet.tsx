@@ -632,15 +632,19 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
           </div>
         )}
 
-        {/* PROACTIVE REMINDERS */}
+        {/* PROACTIVE REMINDERS (Zero Switches — Pure Conversational Control) */}
         {view === 'proactive' && (
           <ProactiveSettingsView
             config={props.proactiveConfig}
+            briefingConfig={props.briefingConfig}
             status={props.proactiveStatus}
             settings={settings}
             onUpdateSettings={onUpdateSettings}
             onSaveConfig={props.onSaveProactiveConfig}
-            onTriggerScene={props.onTriggerProactiveScene}
+            onSendPrompt={(text) => {
+              onClose();
+              props.onSendPrompt(text);
+            }}
           />
         )}
 

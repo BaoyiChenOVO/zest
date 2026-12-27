@@ -15,7 +15,6 @@ import {
   FileText,
   Image as ImageIcon,
   MessageSquareText,
-  Monitor,
   Moon,
   Music,
   Navigation,
@@ -191,7 +190,6 @@ interface ChatMessageStreamProps {
   onPoke?: () => void;
   settings: CcaSettings;
   onPreviewImage: (url: string, alt?: string) => void;
-  onOpenLinkInVm: (url: string) => void;
   onMarkActionExecuted: (messageId: string, actionKey: string) => void;
   onToast: (msg: string) => void;
 }
@@ -205,7 +203,6 @@ interface AssistantMessageBubbleProps {
   isListening: boolean;
   onPoke?: () => void;
   settings: CcaSettings;
-  onOpenLinkInVm: (url: string) => void;
   onMarkActionExecuted: (messageId: string, actionKey: string) => void;
   executingKey: string | null;
   onAction: (msgId: string, idx: number, action: CcaAction, openUi?: boolean) => void;
@@ -474,7 +471,6 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
   happyActive,
   isListening,
   onPoke,
-  onOpenLinkInVm,
   onMarkActionExecuted,
   executingKey,
   onAction,
@@ -701,8 +697,6 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
                         <Calendar size={15} className="text-[var(--accent)] shrink-0" />
                       ) : action.type === 'notify' ? (
                         <Bell size={15} className="text-[var(--accent)] shrink-0" />
-                      ) : action.type === 'open_vm' ? (
-                        <Monitor size={15} className="text-[var(--accent)] shrink-0" />
                       ) : action.type === 'amap_route' ? (
                         <Navigation size={15} className="text-[var(--accent)] shrink-0" />
                       ) : action.type === 'media_control' ? (
@@ -719,11 +713,6 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
                     disabled={executingKey === execKey}
                     className={done ? 'cca-btn-ghost text-[var(--ok)] shrink-0' : 'cca-btn-primary shrink-0'}
                     onClick={() => {
-                      if (action.type === 'open_vm') {
-                        onMarkActionExecuted(msg.id, String(idx));
-                        onOpenLinkInVm(action.url || '');
-                        return;
-                      }
                       onAction(msg.id, idx, action, done && action.type === 'alarm');
                     }}
                   >
@@ -731,13 +720,11 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
                     {done
                       ? action.type === 'alarm'
                         ? '已创建 · 调整'
-                        : action.type === 'open_vm'
-                          ? '再次前往'
-                          : action.type === 'amap_route' || action.type === 'deeplink'
-                            ? '再次打开'
-                            : action.type === 'media_control'
-                              ? '再次执行'
-                              : '已执行'
+                        : action.type === 'amap_route' || action.type === 'deeplink'
+                          ? '再次打开'
+                          : action.type === 'media_control'
+                            ? '再次执行'
+                            : '已执行'
                       : meta.buttonLabel}
                   </button>
                 </div>
@@ -775,7 +762,6 @@ export const ChatMessageStream: React.FC<ChatMessageStreamProps> = ({
   onPoke,
   settings,
   onPreviewImage,
-  onOpenLinkInVm,
   onMarkActionExecuted,
   onToast,
 }) => {
@@ -922,7 +908,7 @@ export const ChatMessageStream: React.FC<ChatMessageStreamProps> = ({
                                 </div>
                               ) : (
                                 <div className="t-meta text-[12px] truncate mt-0.5">
-                                  {lk.error || '点击云端观看试试'}
+                                  {lk.error || '点击打开原链接查看'}
                                 </div>
                               )}
                             </div>
@@ -937,14 +923,6 @@ export const ChatMessageStream: React.FC<ChatMessageStreamProps> = ({
                               <ExternalLink size={12} />
                               打开原链接
                             </a>
-                            <button
-                              type="button"
-                              className="cca-btn-ghost py-1 px-2.5 text-[12px]"
-                              onClick={() => onOpenLinkInVm(openHref)}
-                            >
-                              <Monitor size={12} />
-                              {lk.ok ? '云端观看' : '云端打开 / 登录'}
-                            </button>
                           </div>
                         </div>
                       );
@@ -962,7 +940,6 @@ export const ChatMessageStream: React.FC<ChatMessageStreamProps> = ({
                 isListening={isListening}
                 onPoke={onPoke}
                 settings={settings}
-                onOpenLinkInVm={onOpenLinkInVm}
                 onMarkActionExecuted={onMarkActionExecuted}
                 executingKey={executingKey}
                 onAction={handleAction}

@@ -1,18 +1,11 @@
 /**
- * Pure on-device local store & direct external connector service for XiaoCuiCheng.
- * Replaces the remote Node Hub so every shared UI component works 100% locally with ZERO server.
+ * Pure on-device local store & direct external connector service for Zest.
+ * Zero remote Hub / OpenClaw required.
  */
 import { ccaBridge, isNativeAndroid } from '../bridge/ccaBridge';
 import { DEFAULT_CLOUD_CONNECTORS, DEFAULT_PROACTIVE_CONFIG } from '../data/defaults';
-import { resolveActiveChatLlm } from '../data/providers';
-import { testDirectMcpConnector } from './mcpClient';
-import {
-  loadMemoryStore,
-  MEMORY_CATEGORY_LABELS,
-  saveMemoryStore,
-  upsertMemoryFact,
-} from './memoryEngine';
-import { checkForAppUpdate, type ParsedAppUpdate } from './updater';
+import { ZEST_PROACTIVE_VOICE_RULES } from '../data/personaSkill';
+import { normalizeChatCompletionsUrl, resolveActiveChatLlm } from '../data/providers';
 import type {
   AmapAutoResult,
   BriefingConfig,
@@ -39,9 +32,18 @@ import type {
   ResolvedLinkPreview,
   SentinelApproval,
   ShipmentItem,
-  VmFrame,
-  VmStatus,
 } from '../types/cca';
+import { runBriefingDirect } from './briefing';
+import { extractRemindersFromChatDirect } from './chatExtractor';
+import { autoResolveAmapDirect } from './connectors/amap';
+import { queryKuaidi100Direct, testExpressDirect } from './connectors/express';
+import { fetchGitHubDigestDirect, fetchRssDigestDirect, fetchSteamDigestDirect, testGitHubDirect, testRssDirect, testSteamDirect } from './connectors/feeds';
+import { getFeishuSummaryDirect, testFeishuDirect } from './connectors/feishu';
+import { httpRequest, withTimeout } from './connectors/http';
+import { queryQWeatherDirect } from './connectors/qweather';
+import { testDirectMcpConnector } from './mcpClient';
+import { loadMemoryStore, MEMORY_CATEGORY_LABELS, saveMemoryStore, upsertMemoryFact } from './memoryEngine';
+import { checkForAppUpdate, type ParsedAppUpdate } from './updater';
 
 const KEYS = {
   plugins: 'xcc.local.plugins',
@@ -55,6 +57,17 @@ const KEYS = {
   approvals: 'zest.local.approvals',
   location: 'xcc.local.location',
   briefingCfg: 'xcc.local.briefingCfg',
+  briefingLatest: 'zest.local.briefingLatest',
+  settings: 'cca.settings.v1',
+};
+
+const DEFAULT_BRIEFING_CONFIG: BriefingConfig = {
+  enabled: true,
+  morningTime: '08:00',
+  eveningTime: '21:00',
+  includeTasks: true,
+  includeEvents: true,
+  includeMemory: true,
 };
 
 function readStore<T>(key: string, fallback: T): T {
@@ -78,14 +91,6 @@ function mergeConnectors(saved: CloudConnectorItem[]): CloudConnectorItem[] {
     const hit = map.get(def.id);
     return hit ? { ...def, ...hit, config: { ...(def.config || {}), ...(hit.config || {}) } } : def;
   });
-}
-
-async function nativeGet(url: string, headers: Record<string, string> = {}, timeoutMs = 10_000) {
-  if (isNativeAndroid) {
-    return ccaBridge.nativeHttpRequest({ url, method: 'GET', headers, timeoutMs });
-  }
-  const resp = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
-  return { ok: resp.ok, status: resp.status, text: await resp.text() };
 }
 
 export type HubConn = Pick<CcaSettings, 'hubUrl' | 'token'>;
@@ -213,6 +218,10 @@ function syncRemindersNative(items: ProactiveReminder[]) {
       status: r.status,
       urgent: Boolean(r.urgent),
       repeat: r.repeat || 'none',
+      leadMinutes: Array.isArray(r.leadMinutes) ? r.leadMinutes : [],
+      category: r.category || 'schedule',
+      deepLinkUrl: r.deepLinkUrl || '',
+      deepLinkLabel: r.deepLinkLabel || '',
     })),
   }).catch(() => {});
 }
@@ -261,24 +270,67 @@ export async function deleteReminder(_settings: HubConn, id: string): Promise<{ 
   return { ok: true };
 }
 
-// ---------- Proactive Config (Native Android AlarmManager) ----------
-export function syncProactiveToNative(cfg?: ProactiveConfig) {
+// ---------- Proactive Config (Native Android AlarmManager + Screen-off LLM) ----------
+export interface NativeProactiveExtra {
+  settings?: CcaSettings;
+  calendarEvents?: CalendarEventItem[];
+  plans?: PlanItem[];
+  briefingConfig?: BriefingConfig;
+}
+
+export function syncProactiveToNative(cfg?: ProactiveConfig, extra?: NativeProactiveExtra) {
   if (!isNativeAndroid) return;
-  const resolvedCfg = cfg || { ...DEFAULT_PROACTIVE_CONFIG, ...readStore<Partial<ProactiveConfig>>(KEYS.proactive, {}) };
+  const resolvedCfg: ProactiveConfig = cfg || {
+    ...DEFAULT_PROACTIVE_CONFIG,
+    ...readStore<Partial<ProactiveConfig>>(KEYS.proactive, {}),
+  };
   const connectors = mergeConnectors(readStore<CloudConnectorItem[]>(KEYS.connectors, []));
   const qw = connectors.find((c) => c.id === 'qweather');
+  const amap = connectors.find((c) => c.id === 'amap');
   const loc = readStore<PhoneLocation | null>(KEYS.location, null);
+  const savedSettings = extra?.settings || readStore<Partial<CcaSettings>>(KEYS.settings, {});
+  const llm = savedSettings.activeProviderId || savedSettings.customBaseUrl
+    ? resolveActiveChatLlm(savedSettings as CcaSettings)
+    : null;
+  const briefingConfig = extra?.briefingConfig || {
+    ...DEFAULT_BRIEFING_CONFIG,
+    ...readStore<Partial<BriefingConfig>>(KEYS.briefingCfg, {}),
+  };
+  const plans = (extra?.plans || readStore<PlanItem[]>(KEYS.plans, []))
+    .filter((p) => p.status === 'active')
+    .slice(0, 8)
+    .map((p) => ({ title: p.title, timeframe: p.timeframe || '' }));
+  const now = Date.now();
+  const calendarEvents = (extra?.calendarEvents || [])
+    .filter((e) => e.endMs >= now && e.startMs <= now + 48 * 3600_000)
+    .slice(0, 12)
+    .map((e) => ({ id: e.id, title: e.title, location: e.location || '', startMs: e.startMs, endMs: e.endMs }));
+  const mem = loadMemoryStore();
+  const anniversaries = mem.facts
+    .filter((f) => /生日|纪念日|周年|诞辰/.test(f.content) || f.category === 'relation')
+    .slice(0, 20)
+    .map((f) => ({ id: f.id, content: f.content }));
+
   ccaBridge.syncProactiveConfig({
     config: resolvedCfg as unknown as Record<string, unknown>,
     qweatherKey: qw?.config?.apiKey || '',
     qweatherHost: qw?.config?.apiHost || '',
+    amapKey: amap?.config?.apiKey || '',
     lat: loc?.lat || 0,
     lng: loc?.lng || 0,
+    llmUrl: llm ? normalizeChatCompletionsUrl(llm.baseUrl) : '',
+    llmApiKey: llm?.apiKey || '',
+    llmModel: llm?.model || '',
+    voiceSkill: ZEST_PROACTIVE_VOICE_RULES,
+    briefingConfig: briefingConfig as unknown as Record<string, unknown>,
+    calendarEvents,
+    plans,
+    anniversaries,
   }).catch(() => {});
 }
 
 export async function fetchProactiveConfig(_settings: HubConn): Promise<{ ok: boolean; config: ProactiveConfig; status: ProactiveStatus }> {
-  const config = { ...DEFAULT_PROACTIVE_CONFIG, ...readStore<Partial<ProactiveConfig>>(KEYS.proactive, {}) };
+  const config: ProactiveConfig = { ...DEFAULT_PROACTIVE_CONFIG, ...readStore<Partial<ProactiveConfig>>(KEYS.proactive, {}) };
   const conns = mergeConnectors(readStore<CloudConnectorItem[]>(KEYS.connectors, []));
   const hasQw = Boolean(conns.find((c) => c.id === 'qweather')?.config?.apiKey?.trim());
   return {
@@ -295,8 +347,8 @@ export async function fetchProactiveConfig(_settings: HubConn): Promise<{ ok: bo
 }
 
 export async function saveProactiveConfig(_settings: HubConn, patch: Partial<ProactiveConfig>): Promise<{ ok: boolean; config: ProactiveConfig }> {
-  const cur = { ...DEFAULT_PROACTIVE_CONFIG, ...readStore<Partial<ProactiveConfig>>(KEYS.proactive, {}) };
-  const next = { ...cur, ...patch };
+  const cur: ProactiveConfig = { ...DEFAULT_PROACTIVE_CONFIG, ...readStore<Partial<ProactiveConfig>>(KEYS.proactive, {}) };
+  const next: ProactiveConfig = { ...cur, ...patch };
   writeStore(KEYS.proactive, next);
   syncProactiveToNative(next);
   return { ok: true, config: next };
@@ -309,8 +361,25 @@ export async function triggerProactiveScene(_settings: HubConn, scene: Proactive
 
 export async function markPickupCollectedHub(
   _settings: HubConn,
-  _payload: { pickupCode?: string; title?: string; eventId?: string; code?: string; trackingNo?: string }
+  payload: { pickupCode?: string; title?: string; eventId?: string; code?: string; trackingNo?: string }
 ) {
+  const code = String(payload.code || payload.pickupCode || '').trim().toUpperCase();
+  const track = String(payload.trackingNo || '').trim().toUpperCase();
+  const list = readStore<ShipmentItem[]>(KEYS.shipments, []);
+  let changed = false;
+  const next = list.map((s) => {
+    const match =
+      (payload.eventId && s.id === payload.eventId) ||
+      (code && (s.pickupCode || '').toUpperCase() === code) ||
+      (track && s.trackingNo.toUpperCase() === track);
+    if (!match || s.status === 'signed') return s;
+    changed = true;
+    return { ...s, status: 'signed', statusLabel: '已取件', updatedAt: Date.now() };
+  });
+  if (changed) {
+    writeStore(KEYS.shipments, next);
+    syncParcelsNative(next);
+  }
   return { ok: true };
 }
 
@@ -337,7 +406,9 @@ export async function createPlan(
     createdAt: now,
     updatedAt: now,
   };
-  writeStore(KEYS.plans, [item, ...list]);
+  const next = [item, ...list];
+  writeStore(KEYS.plans, next);
+  syncProactiveToNative(undefined, { plans: next });
   return { ok: true, item };
 }
 
@@ -350,6 +421,7 @@ export async function togglePlan(_settings: HubConn, id: string, nextStatus?: 'a
     return updated;
   });
   writeStore(KEYS.plans, next);
+  syncProactiveToNative(undefined, { plans: next });
   return { ok: true, item: updated };
 }
 
@@ -362,67 +434,98 @@ export async function completePlanByTitle(_settings: HubConn, input: string | { 
     return match ? { ...p, status: 'done' as const, updatedAt: Date.now() } : p;
   });
   writeStore(KEYS.plans, next);
+  syncProactiveToNative(undefined, { plans: next });
   return { ok: true };
 }
 
 export async function deletePlan(_settings: HubConn, id: string) {
-  writeStore(KEYS.plans, readStore<PlanItem[]>(KEYS.plans, []).filter((p) => p.id !== id));
+  const next = readStore<PlanItem[]>(KEYS.plans, []).filter((p) => p.id !== id);
+  writeStore(KEYS.plans, next);
+  syncProactiveToNative(undefined, { plans: next });
   return { ok: true };
 }
 
+// ---------- Post-chat secondary light extraction (Block 4) ----------
 export async function extractChatReminders(
-  _settings: HubConn,
-  _userText?: unknown,
-  _assistantText?: string,
-  _opts?: { skipReminders?: boolean; skipPlans?: boolean; skipPickups?: boolean }
+  settings: CcaSettings,
+  userText?: string,
+  assistantText?: string,
+  opts?: { skipReminders?: boolean; skipPlans?: boolean; skipPickups?: boolean }
 ) {
-  return {
-    ok: true,
-    added: [] as ProactiveReminder[],
-    addedPlans: [] as PlanItem[],
-    addedShipments: [] as ShipmentItem[],
-    created: [] as ProactiveReminder[],
-    plansCreated: [] as PlanItem[],
-    plansCompleted: [] as PlanItem[],
-  };
+  return extractRemindersFromChatDirect(settings, String(userText || ''), String(assistantText || ''), opts);
 }
 
-// ---------- Tasks (local stub) ----------
+// ---------- Local Tasks ----------
 export async function fetchTasks(_settings: HubConn): Promise<{ items: CcaTask[]; tasks: CcaTask[] }> {
   const items = readStore<CcaTask[]>(KEYS.tasks, []);
   return { items, tasks: items };
 }
-export async function createTask(_settings: HubConn, input: { title?: string; goal: string; autoPush?: boolean }): Promise<{ ok: boolean; item: CcaTask; task: CcaTask }> {
+
+export async function createTask(
+  _settings: HubConn,
+  input: { id?: string; title?: string; goal: string; autoPush?: boolean; status?: CcaTask['status']; steps?: CcaTask['steps']; result?: string }
+): Promise<{ ok: boolean; item: CcaTask; task: CcaTask }> {
   const now = Date.now();
   const item: CcaTask = {
-    id: `task-${now}`,
+    id: input.id || `task-${now}-${Math.random().toString(36).slice(2, 5)}`,
     title: input.title || input.goal.slice(0, 32),
     goal: input.goal,
-    status: 'done',
+    status: input.status || 'running',
     autoPush: input.autoPush,
-    steps: [],
-    result: '纯手机本地任务已记录',
+    steps: input.steps || [],
+    result: input.result,
     createdAt: now,
     updatedAt: now,
   };
   writeStore(KEYS.tasks, [item, ...readStore<CcaTask[]>(KEYS.tasks, [])]);
   return { ok: true, item, task: item };
 }
+
+export function updateLocalTask(id: string, patch: Partial<CcaTask>): CcaTask | undefined {
+  const list = readStore<CcaTask[]>(KEYS.tasks, []);
+  let updated: CcaTask | undefined;
+  const next = list.map((t) => {
+    if (t.id !== id) return t;
+    updated = { ...t, ...patch, updatedAt: Date.now() };
+    return updated;
+  });
+  writeStore(KEYS.tasks, next);
+  return updated;
+}
+
 export async function cancelTask(_settings: HubConn, id: string) {
-  writeStore(KEYS.tasks, readStore<CcaTask[]>(KEYS.tasks, []).filter((t) => t.id !== id));
+  updateLocalTask(id, { status: 'cancelled' });
   return { ok: true };
 }
+
 export async function deleteTask(_settings: HubConn, id: string) {
   writeStore(KEYS.tasks, readStore<CcaTask[]>(KEYS.tasks, []).filter((t) => t.id !== id));
   return { ok: true };
 }
 
-// ---------- Approvals (local store) ----------
+// ---------- Local Sentinel Centralized Approval Loop (Block 3) ----------
+const sessionAllowedKeys = new Set<string>();
+const pendingResolvers = new Map<string, (approved: boolean) => void>();
+const approvalSessionKeys = new Map<string, string>();
+let approvalUiCallback: ((approvalId: string | null) => void) | null = null;
+
+export function registerApprovalUiListener(fn: ((approvalId: string | null) => void) | null) {
+  approvalUiCallback = fn;
+}
+
+export function isSessionApproved(sessionKey: string): boolean {
+  return Boolean(sessionKey && sessionAllowedKeys.has(sessionKey));
+}
+
+export function clearSessionApprovals(): void {
+  sessionAllowedKeys.clear();
+}
+
 export async function fetchApprovals(_settings: HubConn): Promise<{ pending: SentinelApproval[]; history: SentinelApproval[] }> {
   const all = readStore<SentinelApproval[]>(KEYS.approvals, []);
   return {
     pending: all.filter((a) => a.status === 'pending'),
-    history: all.filter((a) => a.status !== 'pending').slice(0, 50),
+    history: all.filter((a) => a.status !== 'pending').slice(0, 60),
   };
 }
 
@@ -437,8 +540,25 @@ export async function createApproval(
     status: 'pending',
     createdAt: Date.now(),
   };
-  writeStore(KEYS.approvals, [item, ...all].slice(0, 100));
+  writeStore(KEYS.approvals, [item, ...all].slice(0, 120));
   return { ok: true, item };
+}
+
+export async function requestSentinelApproval(
+  settings: HubConn,
+  input: Omit<SentinelApproval, 'id' | 'status' | 'createdAt'>,
+  sessionKey: string
+): Promise<{ approvalId: string; approved: boolean }> {
+  if (sessionKey && isSessionApproved(sessionKey)) {
+    return { approvalId: '', approved: true };
+  }
+  const { item } = await createApproval(settings, input);
+  if (sessionKey) approvalSessionKeys.set(item.id, sessionKey);
+  const approved = await new Promise<boolean>((resolve) => {
+    pendingResolvers.set(item.id, resolve);
+    approvalUiCallback?.(item.id);
+  });
+  return { approvalId: item.id, approved };
 }
 
 export async function resolveApproval(
@@ -455,58 +575,55 @@ export async function resolveApproval(
     return updated;
   });
   writeStore(KEYS.approvals, next);
+
+  const sKey = approvalSessionKeys.get(id) || updated?.target || '';
+  if (decision === 'approved' && scope === 'session' && sKey) {
+    sessionAllowedKeys.add(sKey);
+  }
+  approvalSessionKeys.delete(id);
+
+  const resolver = pendingResolvers.get(id);
+  if (resolver) {
+    pendingResolvers.delete(id);
+    resolver(decision === 'approved');
+    approvalUiCallback?.(null);
+  }
   return { ok: true, item: updated };
 }
 
-// ---------- Cloud Browser VM (local fallback) ----------
-const VM_OFFLINE_MSG = '纯手机本地模式暂未启用云端浏览器';
-const VM_EMPTY_STATUS: VmStatus = { running: false, tabs: [], activeTabId: null };
-
-export async function fetchVmStatus(_settings: HubConn): Promise<VmStatus> {
-  return VM_EMPTY_STATUS;
-}
-export async function startVm(_settings: HubConn, _url?: string): Promise<VmStatus> {
-  return VM_EMPTY_STATUS;
-}
-export async function stopVm(_settings: HubConn): Promise<VmStatus> {
-  return VM_EMPTY_STATUS;
-}
-export async function navigateVm(_settings: HubConn, _url: string): Promise<VmStatus> {
-  return VM_EMPTY_STATUS;
-}
-export async function fetchVmFrame(_settings: HubConn, _tabId?: string | null, _touch?: boolean): Promise<VmFrame> {
-  return { ok: false, running: false, error: VM_OFFLINE_MSG };
-}
-export async function clickVm(_settings: HubConn, _tabId: string | null, _xRatio: number, _yRatio: number): Promise<{ ok: boolean; error?: string; focusedInput?: boolean }> {
-  return { ok: false, error: VM_OFFLINE_MSG, focusedInput: false };
-}
-export async function typeVm(_settings: HubConn, _tabId: string | null, _text: string, _opts?: { submit?: boolean }) {
-  return { ok: false, error: VM_OFFLINE_MSG };
-}
-export async function pressVmKey(_settings: HubConn, _tabId: string | null, _key: string) {
-  return { ok: false, error: VM_OFFLINE_MSG };
-}
-export async function scrollVm(_settings: HubConn, _tabId: string | null, _deltaY: number) {
-  return { ok: false, error: VM_OFFLINE_MSG };
-}
-export async function vmTabAction(_settings: HubConn, _tabId: string | null, _action: string): Promise<{ ok: boolean; error?: string; status: VmStatus }> {
-  return { ok: false, error: VM_OFFLINE_MSG, status: VM_EMPTY_STATUS };
-}
-
 // ---------- Briefings / Models / App Updates / Memory ----------
-export async function fetchBriefings(_settings: HubConn): Promise<{ config: BriefingConfig; latest: BriefingItem | null; running: boolean }> {
-  return {
-    config: readStore<BriefingConfig>(KEYS.briefingCfg, { enabled: false, morningTime: '08:00', eveningTime: '21:00', includeTasks: true, includeEvents: true, includeMemory: true }),
-    latest: null,
-    running: false,
-  };
+export function saveLatestBriefingLocal(item: BriefingItem): void {
+  writeStore(KEYS.briefingLatest, item);
 }
+
+export async function fetchBriefings(_settings: HubConn): Promise<{ config: BriefingConfig; latest: BriefingItem | null; running: boolean }> {
+  const config: BriefingConfig = {
+    ...DEFAULT_BRIEFING_CONFIG,
+    ...readStore<Partial<BriefingConfig>>(KEYS.briefingCfg, {}),
+  };
+  const latest = readStore<BriefingItem | null>(KEYS.briefingLatest, null);
+  return { config, latest, running: false };
+}
+
 export async function saveBriefingConfig(_settings: HubConn, patch: Partial<BriefingConfig>) {
-  const next = { ...readStore<BriefingConfig>(KEYS.briefingCfg, { enabled: false, morningTime: '08:00', eveningTime: '21:00', includeTasks: true, includeEvents: true, includeMemory: true }), ...patch };
+  const next: BriefingConfig = {
+    ...DEFAULT_BRIEFING_CONFIG,
+    ...readStore<Partial<BriefingConfig>>(KEYS.briefingCfg, {}),
+    ...patch,
+  };
   writeStore(KEYS.briefingCfg, next);
+  syncProactiveToNative(undefined, { briefingConfig: next });
   return { ok: true, config: next };
 }
-export async function runBriefingNow(_settings: HubConn, _kind?: string, _notify?: boolean): Promise<{ ok: boolean; latest: BriefingItem | null }> { return { ok: true, latest: null }; }
+
+export async function runBriefingNow(
+  settings: CcaSettings,
+  kind: 'morning' | 'evening' | 'manual' = 'manual',
+  push = true
+): Promise<{ ok: boolean; latest: BriefingItem | null; error?: string }> {
+  return runBriefingDirect(settings, kind, push);
+}
+
 export async function fetchModels(_settings: HubConn): Promise<{ primary: string; models: CCAModelOption[] }> { return { primary: '', models: [] }; }
 export async function setDefaultModel(_settings: HubConn, model: string): Promise<{ primary: string }> { return { primary: model }; }
 export async function fetchLatestApp(settings: Pick<CcaSettings, 'updateUrl' | 'updateToken'>): Promise<ParsedAppUpdate> {
@@ -564,11 +681,12 @@ export async function saveMemoryFile(_settings: HubConn, key: keyof MemoryFiles 
       }
     }
     saveMemoryStore(nextStore);
+    syncProactiveToNative();
   }
   return { ok: true };
 }
 
-// ---------- Shipments (synced to native parcel summary) ----------
+// ---------- Shipments (synced to native parcel summary + Kuaidi100 live query) ----------
 function syncParcelsNative(items: ShipmentItem[]) {
   if (!isNativeAndroid) return;
   const pending = items.filter((s) => s.status !== 'signed');
@@ -602,7 +720,7 @@ export async function addShipment(
     pickupCode: input.pickupCode,
     station: input.station,
     deadline: input.deadline,
-    status: input.status || 'arrived',
+    status: input.status || (input.pickupCode ? 'arrived' : 'in_transit'),
     statusLabel: input.pickupCode ? '待取件' : '运输中',
     latestTrace: input.note || input.station || '已本地登记',
     latestTime: new Date(now).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
@@ -616,9 +734,52 @@ export async function addShipment(
   return { ok: true, item };
 }
 
-export async function refreshShipments(settings: HubConn): Promise<{ ok: boolean; updated: number; items: ShipmentItem[] }> {
-  const res = await fetchShipments(settings);
-  return { ok: true, updated: res.items.length, items: res.items };
+export async function refreshShipments(_settings: HubConn): Promise<{ ok: boolean; updated: number; items: ShipmentItem[] }> {
+  const items = readStore<ShipmentItem[]>(KEYS.shipments, []);
+  const conns = mergeConnectors(readStore<CloudConnectorItem[]>(KEYS.connectors, []));
+  const exp = conns.find((c) => c.id === 'express-track');
+  const key = exp?.config?.key?.trim() || '';
+  const customer = exp?.config?.customer?.trim() || '';
+  const phone = exp?.config?.phoneTail?.trim() || '';
+  if (!key || !customer || exp?.access === 'off') {
+    return { ok: true, updated: 0, items };
+  }
+
+  let updatedCount = 0;
+  const next = [...items];
+  for (let i = 0; i < next.length; i++) {
+    const s = next[i];
+    if (s.status === 'signed' || !s.trackingNo || s.trackingNo.startsWith('PICKUP-') || s.trackingNo.startsWith('MANUAL-')) {
+      continue;
+    }
+    const q = await queryKuaidi100Direct({ key, customer, trackingNo: s.trackingNo, carrier: s.carrierCode, phone });
+    if (!q.ok) continue;
+    const prevStatus = s.status;
+    next[i] = {
+      ...s,
+      status: q.status || s.status,
+      statusLabel: q.statusLabel || s.statusLabel,
+      latestTrace: q.latestTrace || s.latestTrace,
+      latestTime: q.latestTime || s.latestTime,
+      traces: q.traces || s.traces,
+      updatedAt: Date.now(),
+    };
+    updatedCount++;
+    if (isNativeAndroid && prevStatus !== next[i].status && (next[i].status === 'arrived' || next[i].status === 'out_for_delivery' || next[i].status === 'signed')) {
+      ccaBridge.scheduleNotification({
+        id: 4_220_000 + (i % 100),
+        title: `快递${next[i].statusLabel} · ${next[i].label || next[i].carrierName}`,
+        body: next[i].latestTrace || next[i].trackingNo,
+        delaySeconds: 1,
+        urgent: false,
+      }).catch(() => {});
+    }
+  }
+  if (updatedCount > 0) {
+    writeStore(KEYS.shipments, next);
+    syncParcelsNative(next);
+  }
+  return { ok: true, updated: updatedCount, items: next };
 }
 
 export async function deleteShipment(_settings: HubConn, id: string): Promise<{ ok: boolean }> {
@@ -632,15 +793,13 @@ export async function deleteShipment(_settings: HubConn, id: string): Promise<{ 
 export async function fetchConnectors(_settings: HubConn): Promise<{ items: CloudConnectorItem[] }> {
   const saved = readStore<CloudConnectorItem[]>(KEYS.connectors, []);
   const merged = mergeConnectors(saved);
-  if (saved.length === 0) {
-    writeStore(KEYS.connectors, merged);
-  }
+  if (saved.length === 0) writeStore(KEYS.connectors, merged);
   return { items: merged };
 }
 
 export async function saveConnectors(_settings: HubConn, items: CloudConnectorItem[]): Promise<{ items: CloudConnectorItem[]; mcpSync?: { ok: boolean } }> {
   writeStore(KEYS.connectors, items);
-  syncProactiveToNative({ ...DEFAULT_PROACTIVE_CONFIG, ...readStore<Partial<ProactiveConfig>>(KEYS.proactive, {}) });
+  syncProactiveToNative();
   return { items: mergeConnectors(items), mcpSync: { ok: true } };
 }
 
@@ -657,10 +816,13 @@ export async function syncMcpConnectors(_settings: HubConn) { return { ok: true,
 export async function testAmapConnector(_settings: HubConn, apiKey: string): Promise<{ ok: boolean; message: string }> {
   const key = apiKey.trim();
   if (!key) return { ok: false, message: '请先填写高德 Web 服务 Key' };
-  const res = await nativeGet(`https://restapi.amap.com/v3/geocode/geo?address=${encodeURIComponent('北京站')}&key=${encodeURIComponent(key)}`);
+  const res = await httpRequest({
+    url: `https://restapi.amap.com/v3/geocode/geo?address=${encodeURIComponent('北京站')}&key=${encodeURIComponent(key)}`,
+    timeoutMs: 8000,
+  });
   if (!res.ok) return { ok: false, message: `请求失败 HTTP ${res.status}` };
   try {
-    const j = JSON.parse(res.text);
+    const j = JSON.parse(res.text) as { status?: string; info?: string };
     return j.status === '1' ? { ok: true, message: '高德 Key 验证成功' } : { ok: false, message: j.info || 'Key 无效' };
   } catch {
     return { ok: false, message: '响应解析失败' };
@@ -669,10 +831,18 @@ export async function testAmapConnector(_settings: HubConn, apiKey: string): Pro
 
 export async function autoResolveAmap(
   _settings: HubConn,
-  _query: string | { text: string; location?: PhoneLocation },
-  _location?: PhoneLocation
+  query: string | { text: string; location?: PhoneLocation },
+  location?: PhoneLocation
 ): Promise<AmapAutoResult> {
-  return { ok: false, configured: false };
+  const text = typeof query === 'string' ? query : query.text;
+  const loc = typeof query === 'string' ? location : query.location;
+  const conns = mergeConnectors(readStore<CloudConnectorItem[]>(KEYS.connectors, []));
+  const amap = conns.find((c) => c.id === 'amap');
+  if (!amap || amap.access === 'off') {
+    return { ok: false, configured: false, error: '高德地图已关闭' };
+  }
+  const savedLoc = loc?.ok ? loc : readStore<PhoneLocation | null>(KEYS.location, null);
+  return autoResolveAmapDirect(amap.config?.apiKey || '', amap.config?.defaultCity || '', text, savedLoc);
 }
 
 export async function regeoLocation(
@@ -684,9 +854,12 @@ export async function regeoLocation(
   const conns = mergeConnectors(readStore<CloudConnectorItem[]>(KEYS.connectors, []));
   const amapKey = conns.find((c) => c.id === 'amap')?.config?.apiKey?.trim();
   if (!amapKey) return { ok: false, error: '未配置高德 Key' };
-  const res = await nativeGet(`https://restapi.amap.com/v3/geocode/regeo?location=${lng.toFixed(6)},${lat.toFixed(6)}&key=${encodeURIComponent(amapKey)}`);
+  const res = await httpRequest({
+    url: `https://restapi.amap.com/v3/geocode/regeo?location=${lng.toFixed(6)},${lat.toFixed(6)}&key=${encodeURIComponent(amapKey)}`,
+    timeoutMs: 8000,
+  });
   try {
-    const j = JSON.parse(res.text);
+    const j = JSON.parse(res.text) as { status?: string; info?: string; regeocode?: { addressComponent?: Record<string, string>; formatted_address?: string } };
     if (j.status !== '1') return { ok: false, error: j.info || '逆地理失败' };
     const comp = j.regeocode?.addressComponent || {};
     const city = typeof comp.city === 'string' && comp.city ? comp.city : (typeof comp.province === 'string' ? comp.province : '');
@@ -699,38 +872,133 @@ export async function regeoLocation(
 
 export async function syncLocationContext(_settings: HubConn, loc: PhoneLocation) {
   writeStore(KEYS.location, loc);
-  syncProactiveToNative({ ...DEFAULT_PROACTIVE_CONFIG, ...readStore<Partial<ProactiveConfig>>(KEYS.proactive, {}) });
+  syncProactiveToNative();
   return { ok: true };
 }
 
 export async function testQWeather(_settings: HubConn, payload: { apiKey?: string; apiHost?: string }): Promise<{ ok: boolean; message: string }> {
   const key = String(payload?.apiKey || '').trim();
-  if (!key) return { ok: true, message: '不填 Key 也可使用免费 Open-Meteo 天气提醒！' };
+  if (!key) return { ok: true, message: '不填 Key 也可使用免费天气源提醒' };
   const rawHost = String(payload?.apiHost || '').trim().replace(/\/+$/, '');
-  const host = !rawHost
-    ? 'https://devapi.qweather.com'
-    : /^https?:\/\//i.test(rawHost)
-      ? rawHost
-      : `https://${rawHost}`;
-  const res = await nativeGet(`${host}/v7/weather/now?location=101010100&key=${encodeURIComponent(key)}`);
+  const host = !rawHost ? 'https://devapi.qweather.com' : /^https?:\/\//i.test(rawHost) ? rawHost : `https://${rawHost}`;
+  const res = await httpRequest({ url: `${host}/v7/weather/now?location=101010100&key=${encodeURIComponent(key)}`, timeoutMs: 8000 });
   try {
-    const j = JSON.parse(res.text);
+    const j = JSON.parse(res.text) as { code?: string; now?: { text?: string; temp?: string } };
     return j.code === '200' ? { ok: true, message: `和风天气连接成功（${j.now?.text || ''} ${j.now?.temp || ''}°C）` } : { ok: false, message: `返回错误码 ${j.code}` };
   } catch {
     return { ok: false, message: '请求失败' };
   }
 }
 
-export async function testFeishu(_settings: HubConn, _payload?: Record<string, unknown>): Promise<{ ok: boolean; message: string }> {
-  return { ok: false, message: '纯手机端暂未内置飞书长连接' };
+export async function testFeishu(_settings: HubConn, payload?: Record<string, unknown>) {
+  return testFeishuDirect({
+    appId: String(payload?.appId || ''),
+    appSecret: String(payload?.appSecret || ''),
+    webhookUrl: String(payload?.webhookUrl || ''),
+  });
 }
-export async function testExpress(_settings: HubConn, _payload?: Record<string, unknown>): Promise<{ ok: boolean; message: string }> {
-  return { ok: true, message: '本地取件码自动抓取已启用；填快递 100 Key 可直连 MCP 查运费时效' };
+
+export async function testExpress(_settings: HubConn, payload?: Record<string, unknown>) {
+  return testExpressDirect({ key: String(payload?.key || ''), customer: String(payload?.customer || '') });
 }
-export async function testGitHub(_settings: HubConn, _payload?: Record<string, unknown>): Promise<{ ok: boolean; message: string }> { return { ok: false, message: '可选扩展' }; }
-export async function testRss(_settings: HubConn, _payload?: Record<string, unknown>): Promise<{ ok: boolean; message: string }> { return { ok: false, message: '可选扩展' }; }
-export async function testSteam(_settings: HubConn, _payload?: Record<string, unknown>): Promise<{ ok: boolean; message: string }> { return { ok: false, message: '可选扩展' }; }
-export async function fetchConnectorContext(_settings: HubConn, _payload?: { text?: string; location?: PhoneLocation }): Promise<{ sections: ConnectorContextSection[] }> { return { sections: [] }; }
+
+export async function testGitHub(_settings: HubConn, payload?: Record<string, unknown>) {
+  return testGitHubDirect({ token: String(payload?.token || ''), repos: String(payload?.repos || '') });
+}
+
+export async function testRss(_settings: HubConn, payload?: Record<string, unknown>) {
+  return testRssDirect({ urls: String(payload?.urls || '') });
+}
+
+export async function testSteam(_settings: HubConn, payload?: Record<string, unknown>) {
+  return testSteamDirect({
+    apiKey: String(payload?.apiKey || ''),
+    steamId: String(payload?.steamId || ''),
+    watchAppIds: String(payload?.watchAppIds || ''),
+  });
+}
+
+export async function fetchConnectorContext(
+  _settings: HubConn,
+  payload?: { text?: string; location?: PhoneLocation; allForBriefing?: boolean }
+): Promise<{ sections: ConnectorContextSection[] }> {
+  const conns = mergeConnectors(readStore<CloudConnectorItem[]>(KEYS.connectors, []));
+  const byId = new Map(conns.map((c) => [c.id, c]));
+  const text = String(payload?.text || '');
+  const all = Boolean(payload?.allForBriefing);
+  const loc = payload?.location?.ok ? payload.location : readStore<PhoneLocation | null>(KEYS.location, null);
+  const jobs: Array<Promise<ConnectorContextSection | null>> = [];
+
+  if (all || /天气|下雨|降雨|气温|空气|穿衣|冷不冷|热不热/.test(text)) {
+    const qw = byId.get('qweather');
+    if (qw && qw.access !== 'off' && qw.config?.apiKey?.trim()) {
+      jobs.push(withTimeout((async () => {
+        const res = await queryQWeatherDirect({
+          apiKey: qw.config!.apiKey,
+          apiHost: qw.config!.apiHost,
+          city: qw.config!.defaultCity || readStore<Partial<ProactiveConfig>>(KEYS.proactive, {}).weatherCity || '',
+          location: loc,
+        });
+        return res.ok ? { id: 'qweather', title: '和风天气', text: res.summaryText } : null;
+      })(), 7000));
+    }
+  }
+
+  if (all || /飞书|feishu|lark|工作日程|公司日程|飞书任务/i.test(text)) {
+    const fs = byId.get('feishu');
+    if (fs && fs.access !== 'off' && fs.config?.appId && fs.config?.appSecret) {
+      jobs.push(withTimeout((async () => {
+        const res = await getFeishuSummaryDirect({
+          appId: fs.config!.appId,
+          appSecret: fs.config!.appSecret,
+          calendarId: fs.config!.calendarId || 'primary',
+        });
+        return res.ok && (res.events.length || res.tasks.length)
+          ? { id: 'feishu', title: '飞书日程与任务', text: res.summaryText }
+          : null;
+      })(), 7000));
+    }
+  }
+
+  if (all || /github|\bpr\b|pull request|\bci\b|actions|workflow|仓库|issue/i.test(text)) {
+    const gh = byId.get('github');
+    if (gh && gh.access !== 'off' && (gh.config?.token || gh.config?.repos)) {
+      jobs.push(withTimeout((async () => {
+        const res = await fetchGitHubDigestDirect({ token: gh.config!.token, repos: gh.config!.repos });
+        return res.ok && (res.failedRuns || res.openPrs || res.notifications)
+          ? { id: 'github', title: 'GitHub 动态', text: res.summaryText }
+          : null;
+      })(), 7500));
+    }
+  }
+
+  if (all || /rss|rsshub|订阅|公众号|更新|博客|论文/i.test(text)) {
+    const rss = byId.get('rss');
+    if (rss && rss.access !== 'off' && rss.config?.urls) {
+      jobs.push(withTimeout((async () => {
+        const res = await fetchRssDigestDirect({ urls: rss.config!.urls, maxPerFeed: Number(rss.config!.maxPerFeed) || 3 });
+        return res.ok && res.items.length > 0 ? { id: 'rss', title: 'RSS / RSSHub 更新', text: res.summaryText } : null;
+      })(), 8000));
+    }
+  }
+
+  if (all || /steam|打折|特惠|愿望单|史低/i.test(text)) {
+    const st = byId.get('steam');
+    if (st && st.access !== 'off' && (st.config?.steamId || st.config?.watchAppIds)) {
+      jobs.push(withTimeout((async () => {
+        const res = await fetchSteamDigestDirect({
+          apiKey: st.config!.apiKey,
+          steamId: st.config!.steamId,
+          watchAppIds: st.config!.watchAppIds,
+        });
+        return res.ok ? { id: 'steam', title: 'Steam 游戏动态', text: res.summaryText } : null;
+      })(), 8000));
+    }
+  }
+
+  const results = (await Promise.all(jobs)).filter((x): x is ConnectorContextSection => Boolean(x));
+  return { sections: results };
+}
 
 export async function resolveLinks(_settings: HubConn, urls: string[]): Promise<{ items: ResolvedLinkPreview[] }> {
   const items: ResolvedLinkPreview[] = [];
@@ -738,7 +1006,7 @@ export async function resolveLinks(_settings: HubConn, urls: string[]): Promise<
     let siteName = '';
     try { siteName = new URL(url).hostname; } catch {}
     try {
-      const res = await nativeGet(url, { 'User-Agent': 'Mozilla/5.0' }, 8000);
+      const res = await httpRequest({ url, headers: { 'User-Agent': 'Mozilla/5.0' }, timeoutMs: 8000 });
       if (!res.ok) {
         items.push({ url, finalUrl: url, siteName, kind: 'web', title: url, ok: false, error: `HTTP ${res.status}` });
         continue;

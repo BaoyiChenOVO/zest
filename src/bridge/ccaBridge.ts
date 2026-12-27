@@ -71,8 +71,17 @@ export interface CcaBridgePlugin {
     config: Record<string, unknown>;
     qweatherKey?: string;
     qweatherHost?: string;
+    amapKey?: string;
     lat?: number;
     lng?: number;
+    llmUrl?: string;
+    llmApiKey?: string;
+    llmModel?: string;
+    voiceSkill?: string;
+    briefingConfig?: Record<string, unknown>;
+    calendarEvents?: Array<Record<string, unknown>>;
+    plans?: Array<Record<string, unknown>>;
+    anniversaries?: Array<Record<string, unknown>>;
   }): Promise<{ ok: boolean }>;
   syncLocalParcels(options: { items: Array<Record<string, unknown>> }): Promise<{ ok: boolean }>;
   syncLocalReminders(options: { items: Array<Record<string, unknown>> }): Promise<{ ok: boolean }>;

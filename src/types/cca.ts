@@ -117,10 +117,33 @@ export type CcaAction =
       note?: string;
     }
   | {
-      type: 'open_vm';
-      url?: string;
-      title?: string;
-      detail?: string;
+      type: 'proactive_config';
+      enabled?: boolean;
+      quietHoursEnabled?: boolean;
+      quietStart?: string;
+      quietEnd?: string;
+      morningWeatherEnabled?: boolean;
+      morningWeatherTime?: string;
+      weatherCity?: string;
+      rainAlertEnabled?: boolean;
+      coldFrontEnabled?: boolean;
+      departureAlertEnabled?: boolean;
+      bedtimeEnabled?: boolean;
+      bedtimeTime?: string;
+      lunchEnabled?: boolean;
+      lunchTime?: string;
+      anniversaryEnabled?: boolean;
+      parcelInstantEnabled?: boolean;
+      parcelFollowupEnabled?: boolean;
+      parcelFollowupTime?: string;
+      hydrationEnabled?: boolean;
+      hydrationIntervalMinutes?: number;
+      hydrationStart?: string;
+      hydrationEnd?: string;
+      briefingEnabled?: boolean;
+      briefingMorningTime?: string;
+      briefingEveningTime?: string;
+      summary?: string;
     }
   | {
       type: 'amap_route';
@@ -498,10 +521,15 @@ export type ReminderRepeat = 'none' | 'daily' | 'weekdays' | 'weekends' | 'weekl
 
 export type ProactiveSceneId =
   | 'morning_weather'
+  | 'departure_check'
   | 'rain_alert'
   | 'parcel_followup'
   | 'bedtime'
-  | 'hydration';
+  | 'lunch'
+  | 'anniversary'
+  | 'hydration'
+  | 'briefing_morning'
+  | 'briefing_evening';
 
 export interface ProactiveConfig {
   enabled: boolean;
@@ -512,8 +540,13 @@ export interface ProactiveConfig {
   morningWeatherTime: string;
   weatherCity: string;
   rainAlertEnabled: boolean;
+  coldFrontEnabled?: boolean;
+  departureAlertEnabled?: boolean;
   bedtimeEnabled: boolean;
   bedtimeTime: string;
+  lunchEnabled?: boolean;
+  lunchTime?: string;
+  anniversaryEnabled?: boolean;
   parcelInstantEnabled: boolean;
   parcelFollowupEnabled: boolean;
   parcelFollowupTime: string;
@@ -523,6 +556,7 @@ export interface ProactiveConfig {
   hydrationEnd: string;
   scheduleEnabled: boolean;
   travelAndBillEnabled: boolean;
+  customNotes?: string;
 }
 
 export interface ProactiveStatus {
@@ -819,31 +853,6 @@ export interface SentinelApproval {
   scope?: 'once' | 'session';
   createdAt: number;
   resolvedAt?: number;
-}
-
-export interface VmTab {
-  id: string;
-  title: string;
-  url: string;
-}
-
-export interface VmStatus {
-  running: boolean;
-  tabs: VmTab[];
-  activeTabId: string | null;
-  idleInSeconds?: number | null;
-  idleTimeoutMs?: number;
-}
-
-export interface VmFrame {
-  ok: boolean;
-  running: boolean;
-  tabId?: string;
-  title?: string;
-  url?: string;
-  imageBase64?: string;
-  capturedAt?: number;
-  error?: string;
 }
 
 export interface MemoryFiles {

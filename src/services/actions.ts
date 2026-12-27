@@ -2,7 +2,7 @@ import { ccaBridge } from '../bridge/ccaBridge';
 import { resolveAdvancedPhoneLlm, resolveNormalVisionLlm } from '../data/providers';
 import { forgetMemoryFact, loadMemoryStore, saveMemoryStore, upsertMemoryFact } from './memoryEngine';
 import type { CapturedEvent, CcaAction, CcaSettings } from '../types/cca';
-import { addShipment, completePlanByTitle, createPlan, createReminder, deleteRemotePlugin, upsertLocalPluginSync } from './hub';
+import { addShipment, completePlanByTitle, createPlan, createReminder, deleteRemotePlugin, saveBriefingConfig, saveProactiveConfig, upsertLocalPluginSync } from './hub';
 
 export function isWeChatEvent(
   ev?: Pick<CapturedEvent, 'app' | 'packageName' | 'noLlm'> | null
@@ -166,11 +166,11 @@ export function describeCcaAction(action: CcaAction): {
         buttonLabel: '加入快递',
       };
     }
-    case 'open_vm':
+    case 'proactive_config':
       return {
-        title: action.title || '前往云端浏览器',
-        detail: action.detail || action.url || '打开实时画面进行操作或登录',
-        buttonLabel: '去操作',
+        title: action.summary || '更新主动关怀设置',
+        detail: action.weatherCity ? `城市：${action.weatherCity}` : '已按你的话同步本机定时提醒',
+        buttonLabel: '应用',
       };
     case 'amap_route': {
       const modeLabels: Record<string, string> = {
@@ -420,8 +420,32 @@ export async function executeCcaAction(
       }
       return `已添加快递：${action.label || action.carrierName || action.trackingNo}`;
     }
-    case 'open_vm':
-      return action.url ? '正在云端浏览器打开…' : '请在实时画面中打开';
+    case 'proactive_config': {
+      const patch: Record<string, unknown> = {};
+      const keys = [
+        'enabled', 'quietHoursEnabled', 'quietStart', 'quietEnd',
+        'morningWeatherEnabled', 'morningWeatherTime', 'weatherCity',
+        'rainAlertEnabled', 'coldFrontEnabled', 'departureAlertEnabled',
+        'bedtimeEnabled', 'bedtimeTime', 'lunchEnabled', 'lunchTime',
+        'anniversaryEnabled', 'parcelInstantEnabled', 'parcelFollowupEnabled',
+        'parcelFollowupTime', 'hydrationEnabled', 'hydrationIntervalMinutes',
+        'hydrationStart', 'hydrationEnd',
+      ] as const;
+      for (const k of keys) {
+        if (action[k] !== undefined) patch[k] = action[k];
+      }
+      if (Object.keys(patch).length > 0 && settings) {
+        await saveProactiveConfig(settings, patch);
+      }
+      const bPatch: Record<string, unknown> = {};
+      if (action.briefingEnabled !== undefined) bPatch.enabled = action.briefingEnabled;
+      if (action.briefingMorningTime !== undefined) bPatch.morningTime = action.briefingMorningTime;
+      if (action.briefingEveningTime !== undefined) bPatch.eveningTime = action.briefingEveningTime;
+      if (Object.keys(bPatch).length > 0 && settings) {
+        await saveBriefingConfig(settings, bPatch);
+      }
+      return action.summary || '已按你的要求更新主动关怀安排';
+    }
     case 'amap_route': {
       const modeMap: Record<string, { t: number; uriMode: string }> = {
         driving: { t: 0, uriMode: 'car' },

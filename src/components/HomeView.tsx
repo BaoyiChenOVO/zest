@@ -57,7 +57,6 @@ interface HomeViewProps {
   settings: CcaSettings;
   activeModelLabel: string;
   onOpenModelPicker: () => void;
-  onOpenLinkInVm: (url: string) => void;
   neteaseEnabled?: boolean;
   onOpenNotificationSettings?: () => void;
   onToast: (msg: string) => void;
@@ -115,7 +114,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
   settings,
   activeModelLabel,
   onOpenModelPicker,
-  onOpenLinkInVm,
   neteaseEnabled = true,
   onOpenNotificationSettings,
   onToast,
@@ -372,7 +370,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
               onPoke={handlePoke}
               settings={settings}
               onPreviewImage={onPreviewImage}
-              onOpenLinkInVm={onOpenLinkInVm}
               onMarkActionExecuted={onMarkActionExecuted}
               onToast={onToast}
             />

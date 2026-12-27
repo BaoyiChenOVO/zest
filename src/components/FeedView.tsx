@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Bell, Check, ListChecks, Monitor, Plus, RefreshCw, RotateCcw, X } from 'lucide-react';
+import { Bell, Check, ListChecks, Plus, RefreshCw, RotateCcw, X } from 'lucide-react';
 import type {
   BriefingItem,
   BuiltinPluginMeta,
@@ -466,10 +466,10 @@ export const FeedView: React.FC<FeedViewProps> = ({
               <button
                 type="button"
                 className="text-[var(--text-meta)] text-[var(--accent)] bg-transparent border-0 p-0 flex items-center gap-1"
-                onClick={() => onJumpTab('tasks', 'vm')}
+                onClick={() => onJumpTab('tasks')}
               >
-                <Monitor size={13} />
-                实时画面
+                <ListChecks size={13} />
+                查看目标
               </button>
             </div>
             <div className="flex flex-col divide-y divide-[var(--border)]">
