@@ -131,7 +131,7 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
             intent.setAction(ACTION_TRIGGER);
             intent.putExtra(EXTRA_SCENE, "custom_reminder");
             intent.putExtra(EXTRA_REMINDER_ID, id);
-            intent.putExtra(EXTRA_TITLE, r.optString("title", "小脆橙提醒"));
+            intent.putExtra(EXTRA_TITLE, r.optString("title", "星柚提醒"));
             intent.putExtra(EXTRA_BODY, r.optString("note", ""));
             intent.putExtra(EXTRA_URGENT, r.optBoolean("urgent", false));
             PendingIntent pi = PendingIntent.getBroadcast(ctx, reqCode, intent, flags);
@@ -214,7 +214,7 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
             int notifId = 5_000_000 + (Math.abs((id != null ? id : String.valueOf(System.currentTimeMillis())).hashCode()) % 500_000);
             CcaNotificationReceiver.showNotification(
                 appCtx, notifId,
-                title != null && !title.isEmpty() ? title : "小脆橙提醒",
+                title != null && !title.isEmpty() ? title : "星柚提醒",
                 body != null && !body.isEmpty() ? body : "到了你记下的时间啦～",
                 urgent, "", ""
             );
@@ -339,7 +339,7 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
                     return out;
                 }
                 String title = "喝口水，活动一下肩颈";
-                String body = "坐了一会儿啦，起身远眺 20 秒、喝两口温水，小脆橙陪你继续加油～";
+                String body = "坐了一会儿啦，起身远眺 20 秒、喝两口温水，星柚陪你继续加油～";
                 CcaNotificationReceiver.showNotification(ctx, 4_100_005, title, body, false, "", "");
                 emitFeed(ctx, "health", title, body);
                 out.put("ok", true); out.put("triggered", true); out.put("message", "已发送喝水提醒");

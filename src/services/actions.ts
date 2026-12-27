@@ -528,9 +528,9 @@ export async function executeCcaAction(
       if (!status.running) {
         await ccaBridge.openAccessibilitySettings().catch(() => {});
         if (!status.enabled) {
-          throw new Error('请先开启「小脆橙代操作助手」无障碍服务（小米/OPPO 侧载安装需先在应用信息里允许受限设置）');
+          throw new Error('请先开启「星柚代操作助手」无障碍服务（小米/OPPO 侧载安装需先在应用信息里允许受限设置）');
         }
-        throw new Error('无障碍服务未就绪，请在系统设置中重新开关「小脆橙代操作助手」');
+        throw new Error('无障碍服务未就绪，请在系统设置中重新开关「星柚代操作助手」');
       }
       const { normalModel, advancedModel } = buildDirectPhoneModels(settings);
       const res = await ccaBridge.startPhoneAgent({
@@ -571,9 +571,9 @@ export async function executeCcaAction(
       if (!status.running) {
         await ccaBridge.openAccessibilitySettings().catch(() => {});
         if (!status.enabled) {
-          throw new Error('请先开启「小脆橙代操作助手」无障碍服务');
+          throw new Error('请先开启「星柚代操作助手」无障碍服务');
         }
-        throw new Error('无障碍服务未就绪，请在系统设置中重新开关「小脆橙代操作助手」');
+        throw new Error('无障碍服务未就绪，请在系统设置中重新开关「星柚代操作助手」');
       }
       const { normalModel, advancedModel } = buildDirectPhoneModels(settings);
       const res = await ccaBridge.startPhoneAgent({
@@ -607,7 +607,7 @@ export async function executeCcaAction(
         source: 'chat',
       });
       saveMemoryStore(store);
-      return updated ? `已更新记忆：${action.content}` : `小脆橙记住啦：${action.content}`;
+      return updated ? `已更新记忆：${action.content}` : `星柚记住啦：${action.content}`;
     }
     case 'memory_forget': {
       const cur = loadMemoryStore();
@@ -620,12 +620,12 @@ export async function executeCcaAction(
       upsertLocalPluginSync({
         id,
         name: action.name || id,
-        description: action.description || '小脆橙为你生成的本地微工具',
+        description: action.description || '星柚为你生成的本地微工具',
         version: '1.0.0',
         placement: action.placement || 'page',
         permissions: Array.isArray(action.permissions) && action.permissions.length > 0 ? action.permissions : ['notify'],
         icon: action.icon || '🍊',
-        author: '小脆橙',
+        author: '星柚',
         updatedAt: Date.now(),
         html: action.html || '<div>空插件</div>',
       });

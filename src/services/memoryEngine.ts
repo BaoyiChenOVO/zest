@@ -25,7 +25,7 @@ export function createEmptyMemoryStore(): LocalMemoryStore {
   return {
     version: 1,
     userProfile: '',
-    soulPersona: '温暖、松弛、口语化的随身伙伴「小脆橙」，像靠谱老朋友一样先照顾情绪和实用结果。',
+    soulPersona: '温暖、松弛、口语化的随身伙伴「星柚」，像靠谱老朋友一样先照顾情绪和实用结果。',
     facts: [],
     episodes: [],
     updatedAt: Date.now(),
@@ -303,7 +303,7 @@ export function buildMemoryPromptSection(store: LocalMemoryStore, userQuery = ''
       used += line.length + 1;
     }
     if (factLines.length > 0) {
-      chunks.push(`【小脆橙记住的长期事实】\n${factLines.join('\n')}`);
+      chunks.push(`【星柚记住的长期事实】\n${factLines.join('\n')}`);
     }
   }
 

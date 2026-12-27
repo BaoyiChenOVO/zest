@@ -2,11 +2,11 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'app.zest.assistant',
-  appName: '小脆橙',
+  appName: '星柚',
   webDir: 'dist',
   android: {
     allowMixedContent: true,
-    backgroundColor: '#FFF9F2',
+    backgroundColor: '#F3F4F6',
   },
   server: {
     androidScheme: 'https',

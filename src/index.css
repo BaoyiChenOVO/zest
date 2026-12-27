@@ -1,58 +1,58 @@
 @import "tailwindcss";
 
-/* XiaoCuiCheng warm citrus consumer aesthetic */
+/* Meta CCA consumer aesthetic: airy frosted light default + silky dark mode */
 :root,
 html[data-theme="light"] {
-  --bg: #fff9f2;
+  --bg: #f3f5f6;
   --surface: #ffffff;
-  --surface-elevated: #fff1e2;
-  --surface-hover: #ffe6cc;
-  --glass: rgba(255, 249, 242, 0.86);
-  --glass-dock: rgba(255, 255, 255, 0.90);
-  --border: rgba(124, 45, 18, 0.08);
-  --border-strong: rgba(124, 45, 18, 0.14);
-  --shadow-card: 0 2px 14px rgba(194, 65, 12, 0.06);
-  --shadow-float: 0 10px 30px rgba(194, 65, 12, 0.11);
-  --text: #27180c;
-  --text-muted: #7a5c46;
-  --text-faint: #ad8f79;
-  --ink-primary: #3b1d0e;
-  --accent: #f97316;
+  --surface-elevated: #eff1f4;
+  --surface-hover: #e6eaef;
+  --glass: rgba(243, 245, 246, 0.82);
+  --glass-dock: rgba(255, 255, 255, 0.88);
+  --border: rgba(15, 23, 42, 0.065);
+  --border-strong: rgba(15, 23, 42, 0.11);
+  --shadow-card: 0 2px 14px rgba(15, 23, 42, 0.045);
+  --shadow-float: 0 10px 30px rgba(15, 23, 42, 0.09);
+  --text: #111827;
+  --text-muted: #6b7280;
+  --text-faint: #9ca3af;
+  --ink-primary: #172536;
+  --accent: #2563eb;
   --accent-ink: #ffffff;
-  --accent-soft: rgba(249, 115, 22, 0.11);
+  --accent-soft: rgba(37, 99, 235, 0.09);
   --amber: #d97706;
-  --amber-soft: rgba(217, 119, 6, 0.12);
+  --amber-soft: rgba(217, 119, 6, 0.1);
   --danger: #dc2626;
   --danger-soft: rgba(220, 38, 38, 0.09);
-  --ok: #16a34a;
-  --ok-soft: rgba(22, 163, 74, 0.11);
+  --ok: #059669;
+  --ok-soft: rgba(5, 150, 105, 0.1);
   color-scheme: light;
 }
 
 html[data-theme="dark"] {
-  --bg: #120e0a;
-  --surface: #1c1610;
-  --surface-elevated: #281f17;
-  --surface-hover: #36291e;
-  --glass: rgba(18, 14, 10, 0.84);
-  --glass-dock: rgba(28, 22, 16, 0.90);
-  --border: rgba(255, 237, 213, 0.09);
-  --border-strong: rgba(255, 237, 213, 0.16);
-  --shadow-card: 0 2px 14px rgba(0, 0, 0, 0.34);
-  --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.52);
-  --text: #fff7ed;
-  --text-muted: #cbb39d;
-  --text-faint: #8f7763;
-  --ink-primary: #fff7ed;
-  --accent: #fb923c;
-  --accent-ink: #1f1209;
-  --accent-soft: rgba(251, 146, 60, 0.16);
+  --bg: #0b0d12;
+  --surface: #141720;
+  --surface-elevated: #1c2130;
+  --surface-hover: #252c3f;
+  --glass: rgba(11, 13, 18, 0.82);
+  --glass-dock: rgba(20, 23, 32, 0.88);
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --shadow-card: 0 2px 14px rgba(0, 0, 0, 0.28);
+  --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.5);
+  --text: #f3f5f8;
+  --text-muted: #94a3b8;
+  --text-faint: #64748b;
+  --ink-primary: #f3f5f8;
+  --accent: #3b82f6;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(59, 130, 246, 0.14);
   --amber: #f59e0b;
-  --amber-soft: rgba(245, 158, 11, 0.16);
+  --amber-soft: rgba(245, 158, 11, 0.14);
   --danger: #ef4444;
-  --danger-soft: rgba(239, 68, 68, 0.15);
-  --ok: #22c55e;
-  --ok-soft: rgba(34, 197, 94, 0.16);
+  --danger-soft: rgba(239, 68, 68, 0.14);
+  --ok: #10b981;
+  --ok-soft: rgba(16, 185, 129, 0.14);
   color-scheme: dark;
 }
 
@@ -170,7 +170,7 @@ html[data-theme="dark"] {
     z-index: 0;
     background: linear-gradient(
       to bottom,
-      color-mix(in srgb, #fed7aa 42%, var(--bg)) 0%,
+      color-mix(in srgb, #e1e8ee 62%, var(--bg)) 0%,
       transparent 100%
     );
     transition: opacity 260ms var(--ease-out);
@@ -1916,30 +1916,6 @@ html:active-view-transition-type(theme-fade)::view-transition-new(root) {
   --orb-c4: #be123c;
   --orb-glow: rgba(244, 63, 94, 0.30);
   --orb-ring: rgba(251, 113, 133, 0.62);
-}
-
-@keyframes xcc-leaf-sway {
-  0%, 100% { transform: rotate(-2deg); }
-  50% { transform: rotate(4deg); }
-}
-
-@keyframes xcc-mascot-bob {
-  0%, 100% { transform: translateY(0) scale(1, 1); }
-  50% { transform: translateY(-2.5px) scale(1.02, 0.985); }
-}
-
-.xcc-orange-mascot:not([data-calm="true"]) .xcc-leaf-group {
-  animation: xcc-leaf-sway 3.2s ease-in-out infinite;
-}
-
-.xcc-orange-mascot:not([data-calm="true"])[data-mood="idle"],
-.xcc-orange-mascot:not([data-calm="true"])[data-mood="happy"] {
-  animation: xcc-mascot-bob 3.6s ease-in-out infinite;
-}
-
-.xcc-orange-mascot[data-mood="thinking"],
-.xcc-orange-mascot[data-mood="working"] {
-  animation: xcc-mascot-bob 1.5s ease-in-out infinite;
 }
 
 .cca-orb[data-skin="mint"] {

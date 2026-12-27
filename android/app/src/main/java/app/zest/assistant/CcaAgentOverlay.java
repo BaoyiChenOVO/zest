@@ -39,7 +39,7 @@ public class CcaAgentOverlay {
     private TextView actionButton;
     private Runnable autoDismissRunnable;
     private Runnable restoreStatusRunnable;
-    private String lastRunningStatus = "小脆橙代操作中…";
+    private String lastRunningStatus = "星柚代操作中…";
     private boolean attached = false;
     private boolean runningMode = false;
     private boolean shieldDesired = false;
@@ -232,7 +232,7 @@ public class CcaAgentOverlay {
             ensureViewsLocked();
             runningMode = true;
             shieldDesired = enableShield;
-            lastRunningStatus = text != null && !text.isEmpty() ? text : "小脆橙代操作中…";
+            lastRunningStatus = text != null && !text.isEmpty() ? text : "星柚代操作中…";
             applyStyleLocked(Color.parseColor("#E6161B22"), Color.parseColor("#4DA3FF"));
             statusView.setText(lastRunningStatus);
             actionButton.setText("我要接管");

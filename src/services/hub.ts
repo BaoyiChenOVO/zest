@@ -6,9 +6,17 @@ import { ccaBridge, isNativeAndroid } from '../bridge/ccaBridge';
 import { DEFAULT_CLOUD_CONNECTORS, DEFAULT_PROACTIVE_CONFIG } from '../data/defaults';
 import { resolveActiveChatLlm } from '../data/providers';
 import { testDirectMcpConnector } from './mcpClient';
+import {
+  loadMemoryStore,
+  MEMORY_CATEGORY_LABELS,
+  saveMemoryStore,
+  upsertMemoryFact,
+} from './memoryEngine';
+import { checkForAppUpdate, type ParsedAppUpdate } from './updater';
 import type {
   AmapAutoResult,
   BriefingConfig,
+  BriefingItem,
   CalendarEventItem,
   CapturedEvent,
   CCAModelOption,
@@ -19,16 +27,20 @@ import type {
   EcosystemEvent,
   EcosystemPluginSummary,
   HubFeedItem,
+  MemoryCategory,
+  MemoryFiles,
   PhoneLocation,
   PlanItem,
   ProactiveConfig,
   ProactiveReminder,
   ProactiveSceneId,
   ProactiveStatus,
-  RemoteAppUpdate,
   RemotePlugin,
   ResolvedLinkPreview,
+  SentinelApproval,
   ShipmentItem,
+  VmFrame,
+  VmStatus,
 } from '../types/cca';
 
 const KEYS = {
@@ -40,6 +52,7 @@ const KEYS = {
   connectors: 'xcc.local.connectors',
   proactive: 'xcc.local.proactive',
   tasks: 'xcc.local.tasks',
+  approvals: 'zest.local.approvals',
   location: 'xcc.local.location',
   briefingCfg: 'xcc.local.briefingCfg',
 };
@@ -155,8 +168,12 @@ export async function emitEcosystemEvent(_settings: HubConn, payload: { topic: s
   return { ok: true, event: { id: `eco-${Date.now()}`, topic: payload.topic, payload: payload.payload, at: Date.now() }, queued: false };
 }
 
-export function connectHubStream(_settings: HubConn, _handlers: Record<string, unknown>): { close: () => void } {
-  return { close: () => {} };
+export function connectHubStream(
+  _settings: HubConn,
+  _onEvent: (evt: { event: string; data: unknown }) => void,
+  _onStatus?: (connected: boolean) => void
+): () => void {
+  return () => {};
 }
 
 // ---------- Inbox & Context ----------
@@ -176,7 +193,7 @@ export async function postPhoneEvent(_settings: HubConn, _event: CapturedEvent, 
   return { ok: true, created: [] };
 }
 
-export async function batchPostPhoneEvents(_settings: HubConn, _events: CapturedEvent[]) {
+export async function batchPostPhoneEvents(_settings: HubConn, _events: CapturedEvent[], _backfill?: boolean) {
   return { ok: true, added: 0 };
 }
 
@@ -200,8 +217,9 @@ function syncRemindersNative(items: ProactiveReminder[]) {
   }).catch(() => {});
 }
 
-export async function fetchReminders(_settings: HubConn): Promise<{ items: ProactiveReminder[] }> {
-  return { items: readStore<ProactiveReminder[]>(KEYS.reminders, []) };
+export async function fetchReminders(_settings: HubConn): Promise<{ items: ProactiveReminder[]; reminders: ProactiveReminder[] }> {
+  const items = readStore<ProactiveReminder[]>(KEYS.reminders, []);
+  return { items, reminders: items };
 }
 
 export async function createReminder(
@@ -223,7 +241,7 @@ export async function createReminder(
   return { ok: true, item };
 }
 
-export async function completeReminder(_settings: HubConn, id: string): Promise<{ ok: boolean; item?: ProactiveReminder }> {
+export async function completeReminder(_settings: HubConn, id: string, _advanceRecurring?: boolean): Promise<{ ok: boolean; item?: ProactiveReminder; advanced?: boolean }> {
   const list = readStore<ProactiveReminder[]>(KEYS.reminders, []);
   let updated: ProactiveReminder | undefined;
   const next = list.map((r) => {
@@ -233,7 +251,7 @@ export async function completeReminder(_settings: HubConn, id: string): Promise<
   });
   writeStore(KEYS.reminders, next);
   syncRemindersNative(next);
-  return { ok: true, item: updated };
+  return { ok: true, item: updated, advanced: false };
 }
 
 export async function deleteReminder(_settings: HubConn, id: string): Promise<{ ok: boolean }> {
@@ -244,13 +262,14 @@ export async function deleteReminder(_settings: HubConn, id: string): Promise<{ 
 }
 
 // ---------- Proactive Config (Native Android AlarmManager) ----------
-function syncProactiveToNative(cfg: ProactiveConfig) {
+export function syncProactiveToNative(cfg?: ProactiveConfig) {
   if (!isNativeAndroid) return;
-  const connectors = readStore<CloudConnectorItem[]>(KEYS.connectors, DEFAULT_CLOUD_CONNECTORS);
+  const resolvedCfg = cfg || { ...DEFAULT_PROACTIVE_CONFIG, ...readStore<Partial<ProactiveConfig>>(KEYS.proactive, {}) };
+  const connectors = mergeConnectors(readStore<CloudConnectorItem[]>(KEYS.connectors, []));
   const qw = connectors.find((c) => c.id === 'qweather');
   const loc = readStore<PhoneLocation | null>(KEYS.location, null);
   ccaBridge.syncProactiveConfig({
-    config: cfg as unknown as Record<string, unknown>,
+    config: resolvedCfg as unknown as Record<string, unknown>,
     qweatherKey: qw?.config?.apiKey || '',
     qweatherHost: qw?.config?.apiHost || '',
     lat: loc?.lat || 0,
@@ -288,13 +307,17 @@ export async function triggerProactiveScene(_settings: HubConn, scene: Proactive
   return { ok: res.ok, triggered: Boolean(res.triggered), message: res.message || '' };
 }
 
-export async function markPickupCollectedHub(_settings: HubConn, _payload: { pickupCode?: string; title?: string }) {
+export async function markPickupCollectedHub(
+  _settings: HubConn,
+  _payload: { pickupCode?: string; title?: string; eventId?: string; code?: string; trackingNo?: string }
+) {
   return { ok: true };
 }
 
 // ---------- Plans ----------
-export async function fetchPlans(_settings: HubConn): Promise<{ items: PlanItem[] }> {
-  return { items: readStore<PlanItem[]>(KEYS.plans, []) };
+export async function fetchPlans(_settings: HubConn): Promise<{ items: PlanItem[]; plans: PlanItem[] }> {
+  const items = readStore<PlanItem[]>(KEYS.plans, []);
+  return { items, plans: items };
 }
 
 export async function createPlan(
@@ -318,12 +341,12 @@ export async function createPlan(
   return { ok: true, item };
 }
 
-export async function togglePlan(_settings: HubConn, id: string): Promise<{ ok: boolean; item?: PlanItem }> {
+export async function togglePlan(_settings: HubConn, id: string, nextStatus?: 'active' | 'done'): Promise<{ ok: boolean; item?: PlanItem }> {
   const list = readStore<PlanItem[]>(KEYS.plans, []);
   let updated: PlanItem | undefined;
   const next = list.map((p) => {
     if (p.id !== id) return p;
-    updated = { ...p, status: p.status === 'active' ? 'done' : 'active', updatedAt: Date.now() };
+    updated = { ...p, status: nextStatus || (p.status === 'active' ? 'done' : 'active'), updatedAt: Date.now() };
     return updated;
   });
   writeStore(KEYS.plans, next);
@@ -347,15 +370,29 @@ export async function deletePlan(_settings: HubConn, id: string) {
   return { ok: true };
 }
 
-export async function extractChatReminders(_settings: HubConn, _payload: unknown) {
-  return { ok: true, created: [] as ProactiveReminder[], plansCreated: [] as PlanItem[], plansCompleted: [] as PlanItem[] };
+export async function extractChatReminders(
+  _settings: HubConn,
+  _userText?: unknown,
+  _assistantText?: string,
+  _opts?: { skipReminders?: boolean; skipPlans?: boolean; skipPickups?: boolean }
+) {
+  return {
+    ok: true,
+    added: [] as ProactiveReminder[],
+    addedPlans: [] as PlanItem[],
+    addedShipments: [] as ShipmentItem[],
+    created: [] as ProactiveReminder[],
+    plansCreated: [] as PlanItem[],
+    plansCompleted: [] as PlanItem[],
+  };
 }
 
 // ---------- Tasks (local stub) ----------
-export async function fetchTasks(_settings: HubConn): Promise<{ items: CcaTask[] }> {
-  return { items: readStore<CcaTask[]>(KEYS.tasks, []) };
+export async function fetchTasks(_settings: HubConn): Promise<{ items: CcaTask[]; tasks: CcaTask[] }> {
+  const items = readStore<CcaTask[]>(KEYS.tasks, []);
+  return { items, tasks: items };
 }
-export async function createTask(_settings: HubConn, input: { title?: string; goal: string; autoPush?: boolean }): Promise<{ ok: boolean; item: CcaTask }> {
+export async function createTask(_settings: HubConn, input: { title?: string; goal: string; autoPush?: boolean }): Promise<{ ok: boolean; item: CcaTask; task: CcaTask }> {
   const now = Date.now();
   const item: CcaTask = {
     id: `task-${now}`,
@@ -369,7 +406,7 @@ export async function createTask(_settings: HubConn, input: { title?: string; go
     updatedAt: now,
   };
   writeStore(KEYS.tasks, [item, ...readStore<CcaTask[]>(KEYS.tasks, [])]);
-  return { ok: true, item };
+  return { ok: true, item, task: item };
 }
 export async function cancelTask(_settings: HubConn, id: string) {
   writeStore(KEYS.tasks, readStore<CcaTask[]>(KEYS.tasks, []).filter((t) => t.id !== id));
@@ -380,11 +417,88 @@ export async function deleteTask(_settings: HubConn, id: string) {
   return { ok: true };
 }
 
-// ---------- Briefings / Models / App Updates ----------
-export async function fetchBriefings(_settings: HubConn): Promise<{ config: BriefingConfig; latest: null }> {
+// ---------- Approvals (local store) ----------
+export async function fetchApprovals(_settings: HubConn): Promise<{ pending: SentinelApproval[]; history: SentinelApproval[] }> {
+  const all = readStore<SentinelApproval[]>(KEYS.approvals, []);
+  return {
+    pending: all.filter((a) => a.status === 'pending'),
+    history: all.filter((a) => a.status !== 'pending').slice(0, 50),
+  };
+}
+
+export async function createApproval(
+  _settings: HubConn,
+  input: Omit<SentinelApproval, 'id' | 'status' | 'createdAt'>
+): Promise<{ ok: boolean; item: SentinelApproval }> {
+  const all = readStore<SentinelApproval[]>(KEYS.approvals, []);
+  const item: SentinelApproval = {
+    ...input,
+    id: `appr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    status: 'pending',
+    createdAt: Date.now(),
+  };
+  writeStore(KEYS.approvals, [item, ...all].slice(0, 100));
+  return { ok: true, item };
+}
+
+export async function resolveApproval(
+  _settings: HubConn,
+  id: string,
+  decision: 'approved' | 'denied',
+  scope: 'once' | 'session' = 'once'
+): Promise<{ ok: boolean; item?: SentinelApproval }> {
+  const all = readStore<SentinelApproval[]>(KEYS.approvals, []);
+  let updated: SentinelApproval | undefined;
+  const next = all.map((a) => {
+    if (a.id !== id) return a;
+    updated = { ...a, status: decision, scope, resolvedAt: Date.now() };
+    return updated;
+  });
+  writeStore(KEYS.approvals, next);
+  return { ok: true, item: updated };
+}
+
+// ---------- Cloud Browser VM (local fallback) ----------
+const VM_OFFLINE_MSG = '纯手机本地模式暂未启用云端浏览器';
+const VM_EMPTY_STATUS: VmStatus = { running: false, tabs: [], activeTabId: null };
+
+export async function fetchVmStatus(_settings: HubConn): Promise<VmStatus> {
+  return VM_EMPTY_STATUS;
+}
+export async function startVm(_settings: HubConn, _url?: string): Promise<VmStatus> {
+  return VM_EMPTY_STATUS;
+}
+export async function stopVm(_settings: HubConn): Promise<VmStatus> {
+  return VM_EMPTY_STATUS;
+}
+export async function navigateVm(_settings: HubConn, _url: string): Promise<VmStatus> {
+  return VM_EMPTY_STATUS;
+}
+export async function fetchVmFrame(_settings: HubConn, _tabId?: string | null, _touch?: boolean): Promise<VmFrame> {
+  return { ok: false, running: false, error: VM_OFFLINE_MSG };
+}
+export async function clickVm(_settings: HubConn, _tabId: string | null, _xRatio: number, _yRatio: number): Promise<{ ok: boolean; error?: string; focusedInput?: boolean }> {
+  return { ok: false, error: VM_OFFLINE_MSG, focusedInput: false };
+}
+export async function typeVm(_settings: HubConn, _tabId: string | null, _text: string, _opts?: { submit?: boolean }) {
+  return { ok: false, error: VM_OFFLINE_MSG };
+}
+export async function pressVmKey(_settings: HubConn, _tabId: string | null, _key: string) {
+  return { ok: false, error: VM_OFFLINE_MSG };
+}
+export async function scrollVm(_settings: HubConn, _tabId: string | null, _deltaY: number) {
+  return { ok: false, error: VM_OFFLINE_MSG };
+}
+export async function vmTabAction(_settings: HubConn, _tabId: string | null, _action: string): Promise<{ ok: boolean; error?: string; status: VmStatus }> {
+  return { ok: false, error: VM_OFFLINE_MSG, status: VM_EMPTY_STATUS };
+}
+
+// ---------- Briefings / Models / App Updates / Memory ----------
+export async function fetchBriefings(_settings: HubConn): Promise<{ config: BriefingConfig; latest: BriefingItem | null; running: boolean }> {
   return {
     config: readStore<BriefingConfig>(KEYS.briefingCfg, { enabled: false, morningTime: '08:00', eveningTime: '21:00', includeTasks: true, includeEvents: true, includeMemory: true }),
     latest: null,
+    running: false,
   };
 }
 export async function saveBriefingConfig(_settings: HubConn, patch: Partial<BriefingConfig>) {
@@ -392,12 +506,67 @@ export async function saveBriefingConfig(_settings: HubConn, patch: Partial<Brie
   writeStore(KEYS.briefingCfg, next);
   return { ok: true, config: next };
 }
-export async function runBriefingNow(_settings: HubConn) { return { ok: true, latest: null }; }
+export async function runBriefingNow(_settings: HubConn, _kind?: string, _notify?: boolean): Promise<{ ok: boolean; latest: BriefingItem | null }> { return { ok: true, latest: null }; }
 export async function fetchModels(_settings: HubConn): Promise<{ primary: string; models: CCAModelOption[] }> { return { primary: '', models: [] }; }
 export async function setDefaultModel(_settings: HubConn, model: string): Promise<{ primary: string }> { return { primary: model }; }
-export async function fetchLatestApp(_settings: HubConn): Promise<RemoteAppUpdate> { return { available: false }; }
-export async function fetchMemory(_settings: HubConn) { return { files: { user: '', memory: '', soul: '', identity: '' } }; }
-export async function saveMemoryFile(_settings: HubConn, _key: string, _content: string) { return { ok: true }; }
+export async function fetchLatestApp(settings: Pick<CcaSettings, 'updateUrl' | 'updateToken'>): Promise<ParsedAppUpdate> {
+  const res = await checkForAppUpdate(settings);
+  return res.update;
+}
+
+function formatFactsAsMarkdown(): string {
+  const store = loadMemoryStore();
+  if (store.facts.length === 0) return '';
+  return store.facts
+    .map((f) => `- ${f.pinned ? '★ ' : ''}[${MEMORY_CATEGORY_LABELS[f.category] || '其他记忆'}] ${f.content}`)
+    .join('\n');
+}
+
+const LABEL_TO_CAT: Record<string, MemoryCategory> = Object.fromEntries(
+  Object.entries(MEMORY_CATEGORY_LABELS).map(([k, v]) => [v, k as MemoryCategory])
+);
+
+export async function fetchMemory(_settings: HubConn): Promise<{ files: MemoryFiles }> {
+  const store = loadMemoryStore();
+  return {
+    files: {
+      user: store.userProfile,
+      memory: formatFactsAsMarkdown(),
+      soul: store.soulPersona,
+      identity: '星柚（Zest）· 零部署纯手机 AI 助手',
+    },
+  };
+}
+
+export async function saveMemoryFile(_settings: HubConn, key: keyof MemoryFiles | string, content: string): Promise<{ ok: boolean }> {
+  const store = loadMemoryStore();
+  if (key === 'user') {
+    saveMemoryStore({ ...store, userProfile: content });
+  } else if (key === 'soul') {
+    saveMemoryStore({ ...store, soulPersona: content });
+  } else if (key === 'memory') {
+    const lines = content.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const byContent = new Map(store.facts.map((f) => [f.content, f]));
+    let nextStore = { ...store, facts: [] as typeof store.facts };
+    for (const raw of lines) {
+      const cleaned = raw.replace(/^[-*•]\s*/, '').trim();
+      const pinned = cleaned.startsWith('★');
+      const noStar = cleaned.replace(/^★\s*/, '');
+      const catMatch = noStar.match(/^\[([^\]]+)\]\s*(.+)$/);
+      const category = catMatch ? (LABEL_TO_CAT[catMatch[1]] || 'other') : 'other';
+      const body = (catMatch ? catMatch[2] : noStar).trim();
+      if (!body) continue;
+      const existing = byContent.get(body);
+      if (existing) {
+        nextStore.facts.push({ ...existing, pinned, category, updatedAt: Date.now() });
+      } else {
+        nextStore = upsertMemoryFact(nextStore, { content: body, category, pinned, source: 'manual' }).store;
+      }
+    }
+    saveMemoryStore(nextStore);
+  }
+  return { ok: true };
+}
 
 // ---------- Shipments (synced to native parcel summary) ----------
 function syncParcelsNative(items: ShipmentItem[]) {
@@ -498,7 +667,11 @@ export async function testAmapConnector(_settings: HubConn, apiKey: string): Pro
   }
 }
 
-export async function autoResolveAmap(_settings: HubConn, _query: string, _location?: PhoneLocation): Promise<AmapAutoResult> {
+export async function autoResolveAmap(
+  _settings: HubConn,
+  _query: string | { text: string; location?: PhoneLocation },
+  _location?: PhoneLocation
+): Promise<AmapAutoResult> {
   return { ok: false, configured: false };
 }
 
@@ -557,7 +730,7 @@ export async function testExpress(_settings: HubConn, _payload?: Record<string, 
 export async function testGitHub(_settings: HubConn, _payload?: Record<string, unknown>): Promise<{ ok: boolean; message: string }> { return { ok: false, message: '可选扩展' }; }
 export async function testRss(_settings: HubConn, _payload?: Record<string, unknown>): Promise<{ ok: boolean; message: string }> { return { ok: false, message: '可选扩展' }; }
 export async function testSteam(_settings: HubConn, _payload?: Record<string, unknown>): Promise<{ ok: boolean; message: string }> { return { ok: false, message: '可选扩展' }; }
-export async function fetchConnectorContext(_settings: HubConn): Promise<{ sections: ConnectorContextSection[] }> { return { sections: [] }; }
+export async function fetchConnectorContext(_settings: HubConn, _payload?: { text?: string; location?: PhoneLocation }): Promise<{ sections: ConnectorContextSection[] }> { return { sections: [] }; }
 
 export async function resolveLinks(_settings: HubConn, urls: string[]): Promise<{ items: ResolvedLinkPreview[] }> {
   const items: ResolvedLinkPreview[] = [];
@@ -594,23 +767,42 @@ export interface UploadedAttachmentItem {
   size: number;
   kind: 'image' | 'file';
   dataUrl?: string;
+  workspacePath?: string;
+  extractedText?: string;
+  previewPath?: string;
 }
 
-export async function uploadAttachment(_settings: HubConn, file: File): Promise<UploadedAttachmentItem> {
-  const kind: 'image' | 'file' = file.type.startsWith('image/') ? 'image' : 'file';
-  let dataUrl: string | undefined;
-  if (kind === 'image') {
-    dataUrl = await new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => resolve('');
-      reader.readAsDataURL(file);
-    });
+export async function uploadAttachment(
+  _settings: HubConn,
+  input: File | { name: string; mimeType: string; dataBase64: string }
+): Promise<UploadedAttachmentItem & { item: UploadedAttachmentItem }> {
+  if (input instanceof File) {
+    const kind: 'image' | 'file' = input.type.startsWith('image/') ? 'image' : 'file';
+    let dataUrl: string | undefined;
+    if (kind === 'image') {
+      dataUrl = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(input);
+      });
+    }
+    const item: UploadedAttachmentItem = { id: `att-${Date.now()}`, name: input.name, mimeType: input.type, size: input.size, kind, dataUrl };
+    return { ...item, item };
   }
-  return { id: `att-${Date.now()}`, name: file.name, mimeType: file.type, size: file.size, kind, dataUrl };
+  const kind: 'image' | 'file' = input.mimeType.startsWith('image/') ? 'image' : 'file';
+  const item: UploadedAttachmentItem = {
+    id: `att-${Date.now()}`,
+    name: input.name,
+    mimeType: input.mimeType,
+    size: input.dataBase64.length,
+    kind,
+    dataUrl: kind === 'image' ? input.dataBase64 : undefined,
+  };
+  return { ...item, item };
 }
 
-export function buildUploadPreviewUrl(_settings: HubConn, _id: string): string { return ''; }
+export function buildUploadPreviewUrl(_settings: HubConn, _id?: string): string { return ''; }
 
 export function hasAnyConfiguredModel(settings: CcaSettings): boolean {
   return Boolean(resolveActiveChatLlm(settings));

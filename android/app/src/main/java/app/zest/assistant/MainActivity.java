@@ -34,8 +34,8 @@ public class MainActivity extends BridgeActivity {
     public void applySystemBarsTheme(boolean isLight) {
         Window window = getWindow();
         if (window == null) return;
-        window.setStatusBarColor(Color.parseColor(isLight ? "#FFF9F2" : "#120E0A"));
-        window.setNavigationBarColor(Color.parseColor(isLight ? "#FFF9F2" : "#120E0A"));
+        window.setStatusBarColor(Color.parseColor(isLight ? "#F3F4F6" : "#0B0D12"));
+        window.setNavigationBarColor(Color.parseColor(isLight ? "#F3F4F6" : "#0B0D12"));
         WindowInsetsControllerCompat controller =
             new WindowInsetsControllerCompat(window, window.getDecorView());
         controller.setAppearanceLightStatusBars(isLight);

@@ -1,59 +1,27 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   ArrowLeft,
-  Bell,
-  Blocks,
-  Brain,
-  Check,
-  ChevronRight,
-  Cpu,
-  ImagePlus,
+  LayoutGrid,
   MessageCircle,
-  Moon,
-  Package,
-  Plus,
-  Send,
-  ShieldAlert,
-  Square,
-  Sun,
+  MoreHorizontal,
+  Newspaper,
+  RefreshCw,
+  SquareCheck,
+  SquarePen,
   Trash2,
-  User,
+  X,
 } from 'lucide-react';
-import { ccaBridge, isNativeAndroid } from './bridge/ccaBridge';
-import { CompanionOrb } from './components/CompanionOrb';
-import { MarkdownContent } from './components/MarkdownContent';
-import { ModelPickerSheet } from './components/ModelPickerSheet';
-import { ProfileSheet, type ProfileView } from './components/ProfileSheet';
-import { SegmentedControl } from './components/SegmentedControl';
-import { ThinkingBlock } from './components/ThinkingBlock';
-import { DEFAULT_CLOUD_CONNECTORS, DEFAULT_PROACTIVE_CONFIG, DEFAULT_SETTINGS } from './data/defaults';
-import { getModelPreset, getProviderPreset, MODEL_PROVIDER_PRESETS, resolveActiveChatLlm } from './data/providers';
-import { PluginFrame } from './plugins/runtime/PluginFrame';
-import { describeCcaAction, executeCcaAction, extractUrlsFromText } from './services/actions';
-import { parseCcaActions, streamOpenClawChat } from './services/directLlm';
+import { isNativeAndroid, ccaBridge } from './bridge/ccaBridge';
+import { prefersReducedMotion, useAnimatedPresence } from './hooks/useAnimatedPresence';
 import {
-  completeReminder,
-  createPlan,
-  createReminder,
-  deletePlan,
-  deleteReminder,
-  deleteRemotePlugin,
-  deleteShipment,
-  fetchConnectors,
-  fetchPlans,
-  fetchPlugins,
-  fetchProactiveConfig,
-  fetchReminders,
-  fetchShipments,
-  regeoLocation,
-  resolveLinks,
-  saveConnectors,
-  saveProactiveConfig,
-  syncLocationContext,
-  togglePlan,
-  triggerProactiveScene,
-  uploadAttachment,
-} from './services/hub';
+  DEFAULT_BUILTIN_PLUGINS,
+  DEFAULT_CLOUD_CONNECTORS,
+  DEFAULT_SETTINGS,
+  STORAGE_KEYS,
+  mergeCloudConnectors,
+} from './data/defaults';
+import { parseCcaActions, streamOpenClawChat } from './services/openclaw';
 import { discoverEnabledMcpTools } from './services/mcpClient';
 import {
   appendEpisodeSummary,
@@ -61,205 +29,741 @@ import {
   saveMemoryStore,
   summarizeConversationLocally,
 } from './services/memoryEngine';
-import { checkForAppUpdate, isRemoteNewer, type ParsedAppUpdate } from './services/updater';
+import {
+  checkForAppUpdate,
+  isRemoteNewer,
+  type ParsedAppUpdate,
+} from './services/updater';
+import { getModelPreset, getProviderPreset } from './data/providers';
+import {
+  ackInbox,
+  addShipment,
+  autoResolveAmap,
+  batchPostPhoneEvents,
+  buildUploadPreviewUrl,
+  completeReminder,
+  connectHubStream,
+  createPlan,
+  createTask,
+  deletePlan,
+  deleteReminder,
+  extractChatReminders,
+  fetchApprovals,
+  fetchBriefings,
+  fetchConnectorContext,
+  fetchConnectors,
+  fetchInbox,
+  fetchLatestApp,
+  fetchModels,
+  fetchPlans,
+  fetchProactiveConfig,
+  fetchReminders,
+  fetchShipments,
+  fetchTasks,
+  hubBase,
+  markPickupCollectedHub,
+  navigateVm,
+  postPhoneEvent,
+  refreshShipments,
+  resolveLinks,
+  runBriefingNow,
+  saveBriefingConfig,
+  saveConnectors,
+  saveProactiveConfig,
+  setDefaultModel,
+  syncCalendarContext,
+  syncLocationContext,
+  syncProactiveToNative,
+  togglePlan,
+  triggerProactiveScene,
+  uploadAttachment,
+} from './services/hub';
+import { executeCcaAction, extractUrlsFromText, isWeChatEvent, matchesKeywords } from './services/actions';
+import { useClawPlugins } from './plugins/useClawPlugins';
+import { PluginFrame, type HostPushEvent } from './plugins/runtime/PluginFrame';
+import {
+  syncLocalPluginStoreFromRemote,
+  type PluginChatOptions,
+} from './plugins/runtime/host';
 import type {
+  AmapAutoResult,
+  BriefingConfig,
+  BriefingItem,
+  BuiltinPluginMeta,
   CalendarEventItem,
   CapturedEvent,
-  CcaAction,
-  CcaAppInfo,
-  CcaSettings,
   ChatAttachment,
   ChatMessage,
   CloudConnectorItem,
   CompanionMood,
+  ConnectorContextSection,
+  HubFeedItem,
   InstalledPlugin,
   LinkSectionId,
+  CcaAppInfo,
+  CCAModelOption,
+  CcaSettings,
+  CcaTask,
   NotificationActionLog,
+  NowPlayingInfo,
   PendingMcpConfirm,
   PermissionsStatus,
-  PhoneAgentStatusEvent,
+  PhoneLocation,
   PlanItem,
   ProactiveConfig,
   ProactiveReminder,
   ProactiveSceneId,
   ProactiveStatus,
+  ResolvedLinkPreview,
+  SentinelApproval,
   SharedItem,
+  ShipmentItem,
+  SideChatThread,
+  TabId,
   ThinkingStep,
   UpdateProgressEvent,
 } from './types/cca';
-
-const SETTINGS_KEY = 'xcc.settings.v1';
-const MESSAGES_KEY = 'xcc.messages.v1';
-
-type MainTab = 'chat' | 'feed' | 'plugins' | 'profile';
+import { HomeView, type SendMessageOptions } from './components/HomeView';
+import { FeedView } from './components/FeedView';
+import { TasksView } from './components/TasksView';
+import { ApprovalsView } from './components/ApprovalsView';
+import { SidebarDrawer } from './components/SidebarDrawer';
+import { ProfileSheet } from './components/ProfileSheet';
+import { getActiveMcpServices } from './components/ConnectorConfigPanel';
+import { ModelPickerSheet } from './components/ModelPickerSheet';
+import { CompanionOrb } from './components/CompanionOrb';
+import { FloatingCompanion } from './components/FloatingCompanion';
+import { SideChatWindow } from './components/SideChatWindow';
 
 function loadJson<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
   } catch {
     return fallback;
   }
 }
 
-const DEFAULT_PERMS: PermissionsStatus = {
-  native: isNativeAndroid,
-  notifications: true,
-  exactAlarm: true,
-  smsReceive: false,
-  smsRead: false,
-  calendarRead: false,
-  calendarWrite: false,
-  notificationListener: false,
-  location: false,
-  accessibility: false,
+const DEFAULT_PROACTIVE_CONFIG: ProactiveConfig = {
+  enabled: true,
+  quietHoursEnabled: true,
+  quietStart: '23:00',
+  quietEnd: '07:30',
+  morningWeatherEnabled: true,
+  morningWeatherTime: '07:50',
+  weatherCity: '',
+  rainAlertEnabled: true,
+  bedtimeEnabled: true,
+  bedtimeTime: '22:45',
+  parcelInstantEnabled: true,
+  parcelFollowupEnabled: true,
+  parcelFollowupTime: '18:15',
+  hydrationEnabled: false,
+  hydrationIntervalMinutes: 120,
+  hydrationStart: '09:30',
+  hydrationEnd: '18:30',
+  scheduleEnabled: true,
+  travelAndBillEnabled: true,
 };
 
-export const App: React.FC = () => {
-  const [settings, setSettings] = useState<CcaSettings>(() => ({
-    ...DEFAULT_SETTINGS,
-    ...loadJson<Partial<CcaSettings>>(SETTINGS_KEY, {}),
-  }));
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
+function readInitialRoute(): {
+  tab: TabId;
+  tasksSub: 'list' | 'vm';
+  profileOpen: boolean;
+  profileView: 'root' | 'memory' | 'proactive' | 'connectors' | 'gateway' | 'phoneAgent';
+  modelPickerOpen: boolean;
+  sidebarOpen: boolean;
+  openPluginId: string | null;
+} {
+  const hash = (window.location.hash || '').replace(/^#/, '');
+  const lower = hash.toLowerCase();
+  if (lower.startsWith('plugin/')) {
+    return { tab: 'home', tasksSub: 'list', profileOpen: false, profileView: 'root', modelPickerOpen: false, sidebarOpen: false, openPluginId: hash.slice('plugin/'.length) };
+  }
+  if (lower === 'drawer') return { tab: 'home', tasksSub: 'list', profileOpen: false, profileView: 'root', modelPickerOpen: false, sidebarOpen: true, openPluginId: null };
+  if (lower === 'feed') return { tab: 'feed', tasksSub: 'list', profileOpen: false, profileView: 'root', modelPickerOpen: false, sidebarOpen: false, openPluginId: null };
+  if (lower === 'vm') return { tab: 'tasks', tasksSub: 'vm', profileOpen: false, profileView: 'root', modelPickerOpen: false, sidebarOpen: false, openPluginId: null };
+  if (lower === 'tasks') return { tab: 'tasks', tasksSub: 'list', profileOpen: false, profileView: 'root', modelPickerOpen: false, sidebarOpen: false, openPluginId: null };
+  if (lower === 'approvals') return { tab: 'approvals', tasksSub: 'list', profileOpen: false, profileView: 'root', modelPickerOpen: false, sidebarOpen: false, openPluginId: null };
+  if (lower === 'spaces' || lower === 'plugins') return { tab: 'home', tasksSub: 'list', profileOpen: false, profileView: 'root', modelPickerOpen: false, sidebarOpen: true, openPluginId: null };
+  if (lower === 'profile') return { tab: 'home', tasksSub: 'list', profileOpen: true, profileView: 'root', modelPickerOpen: false, sidebarOpen: false, openPluginId: null };
+  if (lower === 'proactive') return { tab: 'home', tasksSub: 'list', profileOpen: true, profileView: 'proactive', modelPickerOpen: false, sidebarOpen: false, openPluginId: null };
+  if (lower === 'connectors') return { tab: 'home', tasksSub: 'list', profileOpen: true, profileView: 'connectors', modelPickerOpen: false, sidebarOpen: false, openPluginId: null };
+  if (lower === 'models') return { tab: 'home', tasksSub: 'list', profileOpen: false, profileView: 'root', modelPickerOpen: true, sidebarOpen: false, openPluginId: null };
+  return { tab: 'home', tasksSub: 'list', profileOpen: false, profileView: 'root', modelPickerOpen: false, sidebarOpen: false, openPluginId: null };
+}
 
-  const [messages, setMessages] = useState<ChatMessage[]>(() => loadJson<ChatMessage[]>(MESSAGES_KEY, []));
-  const [input, setInput] = useState('');
-  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
-  const [streaming, setStreaming] = useState(false);
-  const [mood, setMood] = useState<CompanionMood>('idle');
-  const [tab, setTab] = useState<MainTab>('chat');
-  const [profileOpen, setProfileOpen] = useState(false);
-  const [profileView, setProfileView] = useState<ProfileView>('root');
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+const TAB_ORDER: TabId[] = ['home', 'feed', 'tasks', 'approvals'];
+
+function sanitizeMessagesForStorage(msgs: ChatMessage[]): ChatMessage[] {
+  return msgs.slice(-60).map((m) => {
+    const cleanAtts = m.attachments?.map((a) => ({
+      id: a.id,
+      name: a.name,
+      mimeType: a.mimeType,
+      size: a.size,
+      kind: a.kind,
+      workspacePath: a.workspacePath,
+      // Keep only compact Hub/HTTP preview URLs, never raw base64 data URLs
+      previewUrl: a.previewUrl && !a.previewUrl.startsWith('data:') ? a.previewUrl : undefined,
+    }));
+    const { streaming: _s, ...rest } = m;
+    return {
+      ...rest,
+      ...(m.streaming ? { thinkingDone: true } : {}),
+      ...(cleanAtts && cleanAtts.length > 0 ? { attachments: cleanAtts } : {}),
+    };
+  });
+}
+
+function finalizeInterruptedInList(
+  list: ChatMessage[],
+  assistantId: string,
+  removeIfEmpty: boolean
+): ChatMessage[] {
+  const now = Date.now();
+  const out: ChatMessage[] = [];
+  for (const m of list) {
+    if (m.id !== assistantId) {
+      out.push(m);
+      continue;
+    }
+    const hasContent = Boolean((m.content || '').trim());
+    const hasThinking = Boolean((m.thinking || '').trim());
+    const hasSteps = Boolean(m.thinkingSteps && m.thinkingSteps.length > 0);
+    if (removeIfEmpty && !hasContent && !hasThinking && !hasSteps) {
+      continue;
+    }
+    const durationMs =
+      m.thinkingDurationMs ??
+      (m.thinkingStartedAt ? Math.max(0, now - m.thinkingStartedAt) : undefined);
+    out.push({
+      ...m,
+      streaming: false,
+      thinkingDone: true,
+      interrupted: true,
+      statusHint: undefined,
+      ...(durationMs !== undefined ? { thinkingDurationMs: durationMs } : {}),
+      ...(hasSteps
+        ? {
+            thinkingSteps: m.thinkingSteps!.map((s) =>
+              s.status === 'running' ? { ...s, status: 'interrupted', endedAt: now } : s
+            ),
+          }
+        : {}),
+    });
+  }
+  return out;
+}
+
+export function App() {
+  const init = readInitialRoute();
+
+  const [settings, setSettings] = useState<CcaSettings>(() => {
+    const saved = loadJson<Partial<CcaSettings>>(STORAGE_KEYS.settings, {});
+    const merged: CcaSettings = {
+      ...DEFAULT_SETTINGS,
+      ...saved,
+      providerKeys: {
+        ...(DEFAULT_SETTINGS.providerKeys || {}),
+        ...(saved.providerKeys || {}),
+      },
+    };
+    if (!merged.customBaseUrl?.trim() && DEFAULT_SETTINGS.customBaseUrl) {
+      merged.customBaseUrl = DEFAULT_SETTINGS.customBaseUrl;
+    }
+    if (!merged.customModelId?.trim() && DEFAULT_SETTINGS.customModelId) {
+      merged.customModelId = DEFAULT_SETTINGS.customModelId;
+    }
+    if (!merged.updateUrl?.trim() && DEFAULT_SETTINGS.updateUrl) {
+      merged.updateUrl = DEFAULT_SETTINGS.updateUrl;
+    }
+    if (!merged.updateToken?.trim() && DEFAULT_SETTINGS.updateToken) {
+      merged.updateToken = DEFAULT_SETTINGS.updateToken;
+    }
+    if (!merged.baseUrl?.trim() && DEFAULT_SETTINGS.baseUrl) merged.baseUrl = DEFAULT_SETTINGS.baseUrl;
+    if (!merged.hubUrl?.trim() && DEFAULT_SETTINGS.hubUrl) merged.hubUrl = DEFAULT_SETTINGS.hubUrl;
+    if (!merged.token?.trim() && DEFAULT_SETTINGS.token) merged.token = DEFAULT_SETTINGS.token;
+    if (!saved.systemPrompt) {
+      merged.systemPrompt = DEFAULT_SETTINGS.systemPrompt;
+    }
+    if (saved.proactiveCalendarReminders === undefined) merged.proactiveCalendarReminders = true;
+    if (saved.proactiveChatReminders === undefined) merged.proactiveChatReminders = true;
+    merged.notifListenerEnabled = false;
+    if (saved.filterOtp === undefined) merged.filterOtp = true;
+    if (!saved.orbSkin) merged.orbSkin = DEFAULT_SETTINGS.orbSkin;
+    if (saved.companionFace === undefined) merged.companionFace = DEFAULT_SETTINGS.companionFace;
+    return merged;
+  });
+  const [messages, setMessages] = useState<ChatMessage[]>(() =>
+    loadJson<ChatMessage[]>(STORAGE_KEYS.messages, [])
+  );
+  const [mainDraft, setMainDraft] = useState('');
+  const [mainTaskMode, setMainTaskMode] = useState(false);
+  const [mainPendingAttachments, setMainPendingAttachments] = useState<ChatAttachment[]>([]);
+  const [builtinPlugins] = useState<BuiltinPluginMeta[]>(() =>
+    loadJson<BuiltinPluginMeta[]>(STORAGE_KEYS.builtinPlugins, DEFAULT_BUILTIN_PLUGINS)
+  );
+  const [sideChats, setSideChats] = useState<SideChatThread[]>(() =>
+    loadJson<SideChatThread[]>(STORAGE_KEYS.sideChats, [])
+  );
+  const [activeSideChatId, setActiveSideChatId] = useState<string | null>(null);
+  const [collectedPickups, setCollectedPickups] = useState<string[]>(() =>
+    loadJson<string[]>(STORAGE_KEYS.collectedPickups, [])
+  );
+  const [shareHistory, setShareHistory] = useState<SharedItem[]>(() =>
+    loadJson<SharedItem[]>(STORAGE_KEYS.shareHistory, [])
+  );
+  const [actionLogs, setActionLogs] = useState<NotificationActionLog[]>(() =>
+    loadJson<NotificationActionLog[]>(STORAGE_KEYS.actionLogs, [])
+  );
+  const deliveredProactiveIdsRef = useRef<Set<string>>(
+    new Set(loadJson<string[]>(STORAGE_KEYS.deliveredProactiveIds, []))
+  );
+
+  const [tab, setTab] = useState<TabId>(init.tab);
+  const [tabDir, setTabDir] = useState<'forward' | 'backward' | 'fade'>('fade');
+  const [tasksSub, setTasksSub] = useState<'list' | 'vm'>(init.tasksSub);
   const [linkSection, setLinkSection] = useState<LinkSectionId>('notify');
-  const [feedSub, setFeedSub] = useState<'reminders' | 'plans' | 'pickups'>('reminders');
-  const [toast, setToast] = useState<string | null>(null);
-  const [pendingConfirm, setPendingConfirm] = useState<PendingMcpConfirm | null>(null);
-  const [phoneAgentStatus, setPhoneAgentStatus] = useState<PhoneAgentStatusEvent | null>(null);
-
-  // Domain state
+  const [profileOpen, setProfileOpen] = useState(init.profileOpen);
+  const [profileView, setProfileView] = useState<'root' | 'memory' | 'proactive' | 'connectors' | 'gateway' | 'phoneAgent'>(init.profileView);
+  const [modelPickerOpen, setModelPickerOpen] = useState(init.modelPickerOpen);
+  const [models, setModels] = useState<CCAModelOption[]>([]);
+  const [primaryModel, setPrimaryModel] = useState('');
+  const [modelsLoading, setModelsLoading] = useState(false);
   const [appInfo, setAppInfo] = useState<CcaAppInfo | null>(null);
   const [remoteUpdate, setRemoteUpdate] = useState<ParsedAppUpdate | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
-  const [permissions, setPermissions] = useState<PermissionsStatus>(DEFAULT_PERMS);
+  const [pendingMcpConfirm, setPendingMcpConfirm] = useState<PendingMcpConfirm | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(init.sidebarOpen);
+  const [pluginMenuOpen, setPluginMenuOpen] = useState(false);
+  const [composerMenuOpen, setComposerMenuOpen] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; alt?: string } | null>(null);
+  const [pluginReloadNonce, setPluginReloadNonce] = useState(0);
+  const [openPluginId, setOpenPluginId] = useState<string | null>(init.openPluginId);
+  const [toast, setToast] = useState<{
+    text: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  } | null>(null);
+  const [renderedToast, setRenderedToast] = useState<{
+    text: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  } | null>(null);
+  const [streamingThreadIds, setStreamingThreadIds] = useState<string[]>([]);
+
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+
+  const navigateTab = useCallback((nextTab: TabId) => {
+    const prevIdx = TAB_ORDER.indexOf(tabRef.current);
+    const nextIdx = TAB_ORDER.indexOf(nextTab);
+    if (nextIdx === prevIdx) {
+      setTabDir('fade');
+    } else {
+      setTabDir(nextIdx > prevIdx ? 'forward' : 'backward');
+    }
+    setTab(nextTab);
+  }, []);
+
+  const { mounted: pluginMenuMounted, active: pluginMenuActive } = useAnimatedPresence(pluginMenuOpen, 170);
+  const { mounted: toastMounted, active: toastActive } = useAnimatedPresence(Boolean(toast), 180);
+
+  useEffect(() => {
+    if (toast) setRenderedToast(toast);
+  }, [toast]);
+
   const [events, setEvents] = useState<CapturedEvent[]>([]);
   const [calendarEvents, setCalendarEvents] = useState<CalendarEventItem[]>([]);
-  const [actionLogs, setActionLogs] = useState<NotificationActionLog[]>([]);
-  const [shareHistory, setShareHistory] = useState<SharedItem[]>([]);
   const [reminders, setReminders] = useState<ProactiveReminder[]>([]);
-  const [plans, setPlans] = useState<PlanItem[]>([]);
-  const [shipments, setShipments] = useState<Awaited<ReturnType<typeof fetchShipments>>['items']>([]);
-  const [cloudConnectors, setCloudConnectors] = useState<CloudConnectorItem[]>(DEFAULT_CLOUD_CONNECTORS);
+  const [plans, setPlans] = useState<PlanItem[]>(() =>
+    loadJson<PlanItem[]>(STORAGE_KEYS.plans, [])
+  );
   const [proactiveConfig, setProactiveConfig] = useState<ProactiveConfig>(DEFAULT_PROACTIVE_CONFIG);
   const [proactiveStatus, setProactiveStatus] = useState<ProactiveStatus | null>(null);
-  const [plugins, setPlugins] = useState<InstalledPlugin[]>([]);
-  const [openPluginId, setOpenPluginId] = useState<string | null>(null);
-  const [memoryCount, setMemoryCount] = useState(() => loadMemoryStore().facts.length);
+  const [pendingShare, setPendingShare] = useState<SharedItem | null>(null);
+  const [tasks, setTasks] = useState<CcaTask[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<SentinelApproval[]>([]);
+  const [approvalHistory, setApprovalHistory] = useState<SentinelApproval[]>([]);
+  const [briefing, setBriefing] = useState<BriefingItem | null>(null);
+  const [briefingRunning, setBriefingRunning] = useState(false);
+  const [briefingConfig, setBriefingConfig] = useState<BriefingConfig>({
+    enabled: true,
+    morningTime: '08:00',
+    eveningTime: '21:00',
+    includeTasks: true,
+    includeEvents: true,
+    includeMemory: true,
+  });
+  const [cloudConnectors, setCloudConnectors] = useState<CloudConnectorItem[]>(() =>
+    mergeCloudConnectors(
+      loadJson<CloudConnectorItem[]>(STORAGE_KEYS.cloudConnectors, []),
+      DEFAULT_CLOUD_CONNECTORS
+    )
+  );
+  const [shipments, setShipments] = useState<ShipmentItem[]>([]);
+  const [permissions, setPermissions] = useState<PermissionsStatus>({
+    native: isNativeAndroid,
+    notifications: false,
+    smsRead: false,
+    smsReceive: false,
+    notificationListener: false,
+    calendarRead: false,
+    calendarWrite: false,
+    exactAlarm: false,
+    location: false,
+    accessibility: false,
+  });
 
-  // Quick plan/reminder inputs on Feed tab
-  const [quickPlan, setQuickPlan] = useState('');
-  const [quickRem, setQuickRem] = useState('');
+  const activeStreamsRef = useRef<
+    Map<
+      string,
+      {
+        assistantId: string;
+        sideId: string | null;
+        abort: () => void;
+        startedAt: number;
+      }
+    >
+  >(new Map());
+  const syncStreamingThreads = useCallback(() => {
+    setStreamingThreadIds(Array.from(activeStreamsRef.current.keys()));
+  }, []);
+  const lastBackAtRef = useRef(0);
+  const backStateRef = useRef({
+    lightboxOpen: false,
+    pluginMenuOpen: false,
+    composerMenuOpen: false,
+    modelPickerOpen: false,
+    profileOpen: false,
+    profileView: 'root' as 'root' | 'memory' | 'proactive' | 'connectors' | 'gateway' | 'phoneAgent',
+    sidebarOpen: false,
+    openPluginId: null as string | null,
+    tab: 'home' as TabId,
+    activeSideChatId: null as string | null,
+  });
+  backStateRef.current = {
+    lightboxOpen: Boolean(lightboxImage),
+    pluginMenuOpen,
+    composerMenuOpen,
+    modelPickerOpen,
+    profileOpen,
+    profileView,
+    sidebarOpen,
+    openPluginId,
+    tab,
+    activeSideChatId,
+  };
+  const toastTimerRef = useRef<number | null>(null);
+  const lastClearedMessagesRef = useRef<ChatMessage[]>([]);
+  const syncedEventIdsRef = useRef<Set<string>>(new Set());
+  const syncedCalendarSigRef = useRef<string>('');
+  const lastLocationSyncAtRef = useRef<number>(0);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const sideChatsRef = useRef(sideChats);
+  sideChatsRef.current = sideChats;
+  const activeSideChatIdRef = useRef(activeSideChatId);
+  activeSideChatIdRef.current = activeSideChatId;
+  const eventsRef = useRef(events);
+  eventsRef.current = events;
+  const calendarRef = useRef(calendarEvents);
+  calendarRef.current = calendarEvents;
+  const remindersRef = useRef(reminders);
+  remindersRef.current = reminders;
+  const plansRef = useRef(plans);
+  plansRef.current = plans;
+  const shipmentsRef = useRef(shipments);
+  shipmentsRef.current = shipments;
+  const permissionsRef = useRef(permissions);
+  permissionsRef.current = permissions;
+  const cloudConnectorsRef = useRef(cloudConnectors);
+  cloudConnectorsRef.current = cloudConnectors;
+  const pluginEventListenersRef = useRef<Set<(ev: HostPushEvent) => void>>(new Set());
 
-  const abortRef = useRef<(() => void) | null>(null);
-  const listEndRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2800);
+  const emitHostPluginEvent = useCallback((ev: HostPushEvent) => {
+    for (const listener of pluginEventListenersRef.current) {
+      try {
+        listener(ev);
+      } catch {
+        // Ignore plugin listener errors
+      }
+    }
   }, []);
 
-  const updateSettings = useCallback((patch: Partial<CcaSettings>) => {
-    setSettings((prev) => {
-      const next = { ...prev, ...patch };
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
-      return next;
-    });
-  }, []);
+  const subscribeHostPluginEvents = useCallback(
+    (listener: (ev: HostPushEvent) => void) => {
+      pluginEventListenersRef.current.add(listener);
+      return () => {
+        pluginEventListenersRef.current.delete(listener);
+      };
+    },
+    []
+  );
 
-  // Theme sync
+  const showToast = useCallback(
+    (msg: string, action?: { label: string; onAction: () => void }, durationMs = 2400) => {
+      setToast({ text: msg, actionLabel: action?.label, onAction: action?.onAction });
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(() => setToast(null), durationMs);
+    },
+    []
+  );
+
+  const clawPluginsState = useClawPlugins(settings, showToast);
+  const syncPluginsNow = clawPluginsState.syncNow;
+
+  // Sync theme token & Android system bars
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', settings.theme === 'dark' ? '#120E0A' : '#FFF9F2');
+    if (meta) meta.setAttribute('content', settings.theme === 'dark' ? '#0B0D12' : '#F3F4F6');
     ccaBridge.setSystemBarsTheme({ theme: settings.theme }).catch(() => {});
   }, [settings.theme]);
 
-  // Persist messages (trimmed)
+  // Persist local state (strip transient streaming flags and raw base64 attachment payloads)
+  useEffect(() => { localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings)); }, [settings]);
   useEffect(() => {
-    const slim = messages.slice(-60).map((m) => ({
-      ...m,
-      attachments: m.attachments?.map((a) => ({ ...a, dataUrl: undefined, previewUrl: undefined })),
-    }));
-    try { localStorage.setItem(MESSAGES_KEY, JSON.stringify(slim)); } catch {}
+    try {
+      localStorage.setItem(STORAGE_KEYS.messages, JSON.stringify(sanitizeMessagesForStorage(messages)));
+    } catch {}
   }, [messages]);
+  useEffect(() => {
+    try {
+      const clean = sideChats.slice(0, 30).map((c) => ({
+        ...c,
+        messages: sanitizeMessagesForStorage(c.messages),
+      }));
+      localStorage.setItem(STORAGE_KEYS.sideChats, JSON.stringify(clean));
+    } catch {}
+  }, [sideChats]);
+  useEffect(() => { localStorage.setItem(STORAGE_KEYS.builtinPlugins, JSON.stringify(builtinPlugins)); }, [builtinPlugins]);
+  useEffect(() => { localStorage.setItem(STORAGE_KEYS.collectedPickups, JSON.stringify(collectedPickups)); }, [collectedPickups]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.plans, JSON.stringify(plans.slice(0, 100)));
+    } catch {}
+  }, [plans]);
+  useEffect(() => { localStorage.setItem(STORAGE_KEYS.shareHistory, JSON.stringify(shareHistory.slice(0, 40))); }, [shareHistory]);
+  useEffect(() => { localStorage.setItem(STORAGE_KEYS.actionLogs, JSON.stringify(actionLogs.slice(0, 40))); }, [actionLogs]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.cloudConnectors, JSON.stringify(cloudConnectors));
+    } catch {}
+  }, [cloudConnectors]);
 
-  const refreshAllLocal = useCallback(async () => {
-    const [remRes, planRes, shipRes, connRes, proRes, plugRes] = await Promise.all([
-      fetchReminders(settingsRef.current),
-      fetchPlans(settingsRef.current),
-      fetchShipments(settingsRef.current),
-      fetchConnectors(settingsRef.current),
-      fetchProactiveConfig(settingsRef.current),
-      fetchPlugins(settingsRef.current),
-    ]);
-    setReminders(remRes.items);
-    setPlans(planRes.items);
-    setShipments(shipRes.items);
-    setCloudConnectors(connRes.items);
-    setProactiveConfig(proRes.config);
-    setProactiveStatus(proRes.status);
-    setPlugins(
-      plugRes.plugins.map((p) => ({
-        ...p,
-        status: 'active' as const,
-        approvedPermissions: p.permissions,
-        installedAt: p.updatedAt,
-      }))
-    );
-    setMemoryCount(loadMemoryStore().facts.length);
-  }, []);
+  // Configure Android background hub poller
+  useEffect(() => {
+    ccaBridge
+      .configureHub({
+        baseUrl: settings.hubUrl,
+        token: settings.token,
+        enabled: true,
+        proactiveSms: settings.smsListenerEnabled && settings.backgroundAgent,
+        proactiveCalendar: settings.proactiveCalendarReminders,
+        filterOtp: settings.filterOtp,
+        keywords: settings.keywords,
+      })
+      .catch(() => {});
+  }, [
+    settings.hubUrl,
+    settings.token,
+    settings.smsListenerEnabled,
+    settings.backgroundAgent,
+    settings.proactiveCalendarReminders,
+    settings.filterOtp,
+    settings.keywords,
+  ]);
 
   const refreshPermissions = useCallback(async () => {
-    const p = await ccaBridge.getPermissionsStatus().catch(() => DEFAULT_PERMS);
-    setPermissions(p);
-    return p;
+    try { setPermissions(await ccaBridge.getPermissionsStatus()); } catch {}
   }, []);
 
-  const refreshInbox = useCallback(async () => {
-    const ev = await ccaBridge.getCapturedEvents().catch(() => ({ items: [] as CapturedEvent[] }));
-    setEvents(ev.items || []);
-    return ev.items || [];
+  const refreshReminders = useCallback(async () => {
+    try {
+      const res = await fetchReminders(settingsRef.current);
+      setReminders(res.reminders);
+    } catch {}
+  }, []);
+
+  const refreshPlans = useCallback(async () => {
+    try {
+      const res = await fetchPlans(settingsRef.current);
+      if (Array.isArray(res.plans)) setPlans(res.plans);
+    } catch {}
+  }, []);
+
+  const refreshProactiveConfig = useCallback(async () => {
+    try {
+      const res = await fetchProactiveConfig(settingsRef.current);
+      if (res.config) setProactiveConfig((prev) => ({ ...prev, ...res.config }));
+      if (res.status) setProactiveStatus(res.status);
+    } catch {}
+  }, []);
+
+  const syncLocationPassively = useCallback(async () => {
+    if (!permissionsRef.current.location) return;
+    const now = Date.now();
+    if (now - lastLocationSyncAtRef.current < 30 * 60_000) return;
+    const cur = settingsRef.current;
+    if (!cur.token.trim() || (isNativeAndroid && !cur.hubUrl.trim())) return;
+    try {
+      const loc = await ccaBridge.getCurrentLocation({ timeoutMs: 4000, maxAgeMs: 600_000 });
+      if (loc?.ok) {
+        lastLocationSyncAtRef.current = now;
+        await syncLocationContext(cur, loc).catch(() => {});
+      }
+    } catch {}
+  }, []);
+
+  const refreshInbox = useCallback(async (): Promise<CapturedEvent[]> => {
+    try {
+      const [captured, sms] = await Promise.all([
+        ccaBridge.getCapturedEvents(),
+        ccaBridge.getRecentSms({ limit: 120 }),
+      ]);
+      const cur = settingsRef.current;
+      const otpRe = /验证码|动态密码|动态码|校验码|verification code|OTP/i;
+      const map = new Map<string, CapturedEvent>();
+      const sigSet = new Set<string>();
+      for (const item of [...sms.items, ...captured.items]) {
+        if (item.source !== 'sms' && item.source !== 'notification') continue;
+        if (cur.filterOtp && otpRe.test(`${item.title} ${item.body}`)) continue;
+        if (map.has(item.id)) continue;
+        const sig = `${item.source}|${(item.body || '').trim().slice(0, 60)}|${Math.floor((item.timestamp || 0) / 60_000)}`;
+        if (sigSet.has(sig)) continue;
+        sigSet.add(sig);
+        map.set(item.id, item);
+      }
+      const sorted = Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
+      setEvents(sorted);
+      // Sync unseen non-OTP, non-WeChat events to CCA Hub context (backfill: true, no notification storm)
+      if (isNativeAndroid && cur.backgroundAgent && cur.hubUrl && cur.token) {
+        const fresh = sorted
+          .filter((ev) => !syncedEventIdsRef.current.has(ev.id) && !otpRe.test(`${ev.title} ${ev.body}`) && !isWeChatEvent(ev))
+          .slice(0, 50);
+        if (fresh.length > 0) {
+          batchPostPhoneEvents(cur, fresh, true)
+            .then(() => {
+              for (const ev of fresh) syncedEventIdsRef.current.add(ev.id);
+            })
+            .catch(() => {});
+        }
+      }
+      return sorted;
+    } catch {
+      return eventsRef.current;
+    }
   }, []);
 
   const refreshCalendar = useCallback(async () => {
-    const cal = await ccaBridge.listCalendarEvents({ daysAhead: 7 }).catch(() => ({ items: [] as CalendarEventItem[] }));
-    setCalendarEvents(cal.items || []);
+    try {
+      const items = (await ccaBridge.listCalendarEvents({ daysAhead: 7 })).items;
+      setCalendarEvents(items);
+      const cur = settingsRef.current;
+      if (isNativeAndroid && cur.proactiveCalendarReminders && cur.hubUrl && cur.token) {
+        const sig = items.map((e) => `${e.id}:${e.startMs}:${e.title}`).join('|');
+        if (sig !== syncedCalendarSigRef.current) {
+          syncCalendarContext(cur, items)
+            .then(() => { syncedCalendarSigRef.current = sig; })
+            .catch(() => {});
+        }
+      }
+    } catch {}
+  }, []);
+
+  const refreshTasks = useCallback(async () => {
+    try { setTasks((await fetchTasks(settingsRef.current)).tasks); } catch {}
+  }, []);
+
+  const refreshApprovals = useCallback(async () => {
+    try {
+      const res = await fetchApprovals(settingsRef.current);
+      setPendingApprovals(res.pending);
+      setApprovalHistory(res.history);
+    } catch {}
+  }, []);
+
+  const refreshBriefings = useCallback(async () => {
+    try {
+      const res = await fetchBriefings(settingsRef.current);
+      setBriefingConfig(res.config);
+      setBriefing(res.latest);
+      setBriefingRunning(res.running);
+    } catch {}
+  }, []);
+
+  const refreshConnectors = useCallback(async () => {
+    try {
+      const res = await fetchConnectors(settingsRef.current);
+      if (Array.isArray(res.items) && res.items.length > 0) {
+        const merged = mergeCloudConnectors(res.items, DEFAULT_CLOUD_CONNECTORS);
+        setCloudConnectors(merged);
+        // If private build defaults filled in missing remote API keys, push them to Hub once
+        const remoteMap = new Map(res.items.map((it) => [it.id, it]));
+        const hasPrefillUpgrade = merged.some((it) => {
+          const remote = remoteMap.get(it.id);
+          if (!remote) return true;
+          return Object.entries(it.config || {}).some(
+            ([k, v]) => Boolean(v.trim()) && !String(remote.config?.[k] || '').trim()
+          );
+        });
+        if (hasPrefillUpgrade) {
+          saveConnectors(settingsRef.current, merged).catch(() => {});
+        }
+      }
+    } catch {}
+  }, []);
+
+  const loadShipments = useCallback(async () => {
+    try {
+      const res = await fetchShipments(settingsRef.current);
+      if (Array.isArray(res.items)) setShipments(res.items);
+    } catch {}
+  }, []);
+
+  const refreshModels = useCallback(async () => {
+    setModelsLoading(true);
+    try {
+      const res = await fetchModels(settingsRef.current);
+      setModels(res.models);
+      setPrimaryModel(res.primary);
+    } catch {} finally {
+      setModelsLoading(false);
+    }
   }, []);
 
   const checkForUpdate = useCallback(async (manual = false) => {
-    if (!settingsRef.current.updateUrl?.trim()) {
-      if (manual) showToast('请先在「我 → 更新源设置」填写更新地址');
-      return;
-    }
     if (manual) setUpdateChecking(true);
     try {
-      const [info, res] = await Promise.all([
-        ccaBridge.getAppInfo().catch(() => null),
+      const [info, checkRes] = await Promise.all([
+        ccaBridge.getAppInfo(),
         checkForAppUpdate(settingsRef.current),
       ]);
-      if (info) setAppInfo(info);
-      if (res.ok) {
-        setRemoteUpdate(res.update);
-        if (manual) {
-          if (!res.update.available) showToast('当前暂无可用安装包');
-          else showToast(isRemoteNewer(info, res.update) ? `发现新版本 v${res.update.versionName}` : '已是最新版本');
-        }
-      } else if (manual) {
-        showToast(res.error || '检查更新失败');
+      setAppInfo(info);
+      if (checkRes.ok) {
+        setRemoteUpdate(checkRes.update);
       }
+      if (manual) {
+        if (!checkRes.ok) {
+          showToast(checkRes.error || '检查更新失败');
+        } else if (!checkRes.update.available) {
+          showToast('更新源暂无安装包');
+        } else {
+          showToast(
+            isRemoteNewer(info, checkRes.update)
+              ? `发现新版本 v${checkRes.update.versionName}`
+              : '已是最新版本'
+          );
+        }
+      }
+    } catch {
+      if (manual) showToast('检查更新失败');
     } finally {
       if (manual) setUpdateChecking(false);
     }
@@ -267,845 +771,2068 @@ export const App: React.FC = () => {
 
   const handleInstallUpdate = useCallback(async () => {
     let target = remoteUpdate;
-    if (settingsRef.current.updateUrl?.trim()) {
+    try {
       const fresh = await checkForAppUpdate(settingsRef.current);
       if (fresh.ok && fresh.update.available) {
         target = fresh.update;
         setRemoteUpdate(fresh.update);
       }
-    }
-    const url = target?.downloadUrl || '';
-    if (!target?.available || !url) {
-      showToast('未找到可下载的 APK 更新包');
+    } catch {}
+    if (!target?.available) {
+      showToast('更新源暂无安装包');
       return;
     }
+    const url = target.downloadUrl || `${hubBase(settingsRef.current)}${target.downloadPath || '/api/app/apk'}`;
+    if (!url || !/^https?:\/\//i.test(url)) {
+      showToast('下载地址无效，请检查更新源设置');
+      return;
+    }
+    const isGitHub = url.includes('github.com') || url.includes('githubusercontent.com');
     setUpdateProgress({ status: 'downloading', percent: 0, received: 0, total: target.size || 0 });
     const res = await ccaBridge.downloadAndInstallApk({
       url,
-      token: url.includes('api.github.com') || url.includes('github.com') ? '' : (settingsRef.current.updateToken || '').trim(),
+      token: isGitHub ? '' : (settingsRef.current.updateToken || '').trim(),
       expectedSha256: target.sha256,
     });
     if (!res.ok) {
       setUpdateProgress(null);
-      showToast(res.message || '下载更新失败');
+      showToast(res.message || '更新失败');
     } else {
       window.setTimeout(() => setUpdateProgress(null), 1500);
     }
   }, [remoteUpdate, showToast]);
 
-  // Boot & native listeners
-  useEffect(() => {
-    refreshAllLocal();
-    refreshPermissions();
-    refreshInbox();
-    refreshCalendar();
-    ccaBridge.getAppInfo().then(setAppInfo).catch(() => {});
+  const deliverProactiveItemsToChat = useCallback((items: HubFeedItem[]) => {
+    if (!items || items.length === 0) return;
+    const delivered = deliveredProactiveIdsRef.current;
+    const wasEmpty = delivered.size === 0;
+    const unseen = items.filter((item) => item && item.id && !delivered.has(item.id));
+    if (unseen.length === 0) return;
 
-    // Sync proactive config once on startup so Android alarms are always armed
-    fetchProactiveConfig(settingsRef.current).then((res) => {
-      saveProactiveConfig(settingsRef.current, res.config).catch(() => {});
-    }).catch(() => {});
-
-    // Silent in-app update check on launch when updateUrl is configured
-    if (settingsRef.current.updateUrl?.trim()) {
-      checkForUpdate(false).catch(() => {});
+    // On first migration/seed, avoid flooding chat with dozens of historical reminders.
+    const toDeliver = wasEmpty && unseen.length > 10 ? unseen.slice(0, 10) : unseen;
+    for (const item of unseen) {
+      delivered.add(item.id);
     }
+    try {
+      const ids = Array.from(delivered).slice(-200);
+      deliveredProactiveIdsRef.current = new Set(ids);
+      localStorage.setItem(STORAGE_KEYS.deliveredProactiveIds, JSON.stringify(ids));
+    } catch {}
 
-    const handles: Array<{ remove: () => Promise<void> }> = [];
-    (async () => {
-      handles.push(await ccaBridge.addListener('updateProgress', (ev) => {
-        setUpdateProgress(ev);
-      }));
-      handles.push(await ccaBridge.addListener('capturedEvent', (ev) => {
-        setEvents((prev) => [ev, ...prev].slice(0, 60));
-      }));
-      handles.push(await ccaBridge.addListener('phoneAgentStatus', (ev) => {
-        setPhoneAgentStatus(ev);
-        if (ev.statusText) showToast(ev.statusText);
-        if (!ev.active && (ev.state === 'handoff_payment' || ev.state === 'handoff_confirm' || ev.state === 'done')) {
-          setMood('happy');
-          setTimeout(() => setMood('idle'), 2500);
-        }
-      }));
-      handles.push(await ccaBridge.addListener('shareReceived', (item) => {
-        setShareHistory((prev) => [item, ...prev].slice(0, 30));
-        if (item.text) {
-          setInput((cur) => (cur ? `${cur}\n${item.text}` : item.text));
-          setTab('chat');
-          showToast('已收到分享内容');
-        }
-      }));
-      handles.push(await ccaBridge.addListener('notificationAction', (log) => {
-        setActionLogs((prev) => [log, ...prev].slice(0, 30));
-      }));
-      handles.push(await ccaBridge.addListener('backPressed', () => {
-        if (openPluginId) { setOpenPluginId(null); return; }
-        if (modelPickerOpen) { setModelPickerOpen(false); return; }
-        if (profileOpen) {
-          if (profileView !== 'root') setProfileView('root');
-          else setProfileOpen(false);
-          return;
-        }
-        if (tab !== 'chat') { setTab('chat'); return; }
-        ccaBridge.minimizeApp().catch(() => {});
-      }));
-    })();
+    const incomingMsgs: ChatMessage[] = [...toDeliver]
+      .sort((a, b) => (a.receivedAt || 0) - (b.receivedAt || 0))
+      .map((item) => {
+        const contentParts = [
+          item.title ? `**${item.title}**` : '',
+          item.body || '',
+        ].filter(Boolean);
+        const ts =
+          item.receivedAt ||
+          (typeof item.deliverAt === 'number' ? item.deliverAt : Date.now());
+        return {
+          id: `proactive-${item.id}`,
+          role: 'assistant' as const,
+          proactive: true,
+          proactiveCategory: item.category,
+          content: contentParts.join('\n\n') || '你有一条新的提醒',
+          createdAt: ts,
+          ...(item.deepLinkUrl
+            ? {
+                actions: [
+                  {
+                    type: 'deeplink' as const,
+                    label: item.deepLinkLabel || '前往查看',
+                    url: item.deepLinkUrl,
+                  },
+                ],
+              }
+            : {}),
+        };
+      });
 
-    return () => {
-      for (const h of handles) h.remove().catch(() => {});
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setMessages((prev) => {
+      const existing = new Set(prev.map((m) => m.id));
+      const fresh = incomingMsgs.filter((m) => !existing.has(m.id));
+      if (fresh.length === 0) return prev;
+      return [...prev, ...fresh].slice(-80);
+    });
   }, []);
 
-  useEffect(() => {
-    listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, streaming]);
-
-  const activeLlm = useMemo(() => resolveActiveChatLlm(settings), [settings]);
-  const activeModelLabel = useMemo(() => {
-    if (settings.activeProviderId === 'custom') {
-      return settings.customModelId || '自定义模型';
-    }
-    const preset = getProviderPreset(settings.activeProviderId);
-    const m = getModelPreset(settings.activeProviderId, settings.activeModelId);
-    const hasKey = Boolean(settings.providerKeys?.[preset.id]?.trim());
-    return `${preset.shortName} · ${m?.name || settings.activeModelId}${hasKey ? '' : '（未填 Key）'}`;
-  }, [settings]);
-
-  const handleActionClick = useCallback(async (action: CcaAction, silent = false) => {
-    try {
-      const msg = await executeCcaAction(action, settingsRef.current);
-      if (!silent) showToast(msg);
-      if (['memory_save', 'memory_forget', 'plugin_save', 'plugin_delete', 'plan_add', 'plan_complete', 'pickup_add', 'remind_track'].includes(action.type)) {
-        refreshAllLocal();
-      }
-      if (action.type === 'memory_save' && silent) {
-        showToast(`🍊 ${msg}`);
-      }
-      if (action.type === 'plugin_save' && silent) {
-        showToast(`🍊 ${msg}`);
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '操作失败');
-    }
-  }, [refreshAllLocal, showToast]);
-
-  const sendMessage = useCallback(async (rawText: string) => {
-    const text = rawText.trim();
-    if (!text && attachments.length === 0) return;
-    if (streaming) return;
-
-    if (!resolveActiveChatLlm(settingsRef.current)) {
-      setModelPickerOpen(true);
-      showToast('先选一个模型厂商并填写 API Key 就能开聊～');
+  const pollInbox = useCallback(async () => {
+    if (isNativeAndroid) {
+      try {
+        await ccaBridge.pollHubNow();
+        const feed = await ccaBridge.getHubFeed();
+        if (feed.items.length > 0) deliverProactiveItemsToChat(feed.items.slice(0, 20));
+      } catch {}
       return;
     }
+    try {
+      const res = await fetchInbox(settingsRef.current);
+      if (res.items.length === 0) return;
+      for (const item of res.items) {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          new Notification(item.title, { body: item.body });
+        }
+        await ackInbox(settingsRef.current, item.id).catch(() => {});
+      }
+      deliverProactiveItemsToChat(
+        res.items.map((i) => ({ ...i, receivedAt: Date.now() }))
+      );
+    } catch {}
+  }, [deliverProactiveItemsToChat]);
 
-    const curAtts = [...attachments];
-    setInput('');
-    setAttachments([]);
+  useEffect(() => {
+    refreshTasks();
+    refreshApprovals();
+    refreshBriefings();
+    refreshConnectors();
+    loadShipments();
+    refreshModels();
+    refreshReminders();
+    refreshPlans();
+    refreshProactiveConfig();
+    syncProactiveToNative();
+    syncLocationPassively();
+    checkForUpdate(false);
+    pollInbox();
 
-    const userMsg: ChatMessage = {
-      id: `u-${Date.now()}`,
-      role: 'user',
-      content: text,
-      createdAt: Date.now(),
-      attachments: curAtts.length > 0 ? curAtts : undefined,
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshTasks();
+        refreshApprovals();
+        refreshBriefings();
+        refreshReminders();
+        refreshPlans();
+        pollInbox();
+      }
+    }, 15_000);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        refreshPermissions();
+        refreshTasks();
+        refreshApprovals();
+        refreshConnectors();
+        refreshReminders();
+        refreshPlans();
+        loadShipments();
+        refreshProactiveConfig();
+        syncLocationPassively();
+        refreshInbox();
+        refreshCalendar();
+        checkForUpdate(false);
+        pollInbox();
+      }
     };
-    const assistantId = `a-${Date.now() + 1}`;
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [
+    checkForUpdate,
+    loadShipments,
+    pollInbox,
+    refreshApprovals,
+    refreshBriefings,
+    refreshCalendar,
+    refreshConnectors,
+    refreshInbox,
+    refreshModels,
+    refreshPermissions,
+    refreshPlans,
+    refreshProactiveConfig,
+    refreshReminders,
+    refreshTasks,
+    syncLocationPassively,
+  ]);
+
+  // Re-sync Hub resources whenever Gateway / Hub connection settings change
+  useEffect(() => {
+    if (!settings.token.trim() || (isNativeAndroid && !settings.hubUrl.trim())) return;
+    refreshConnectors();
+    refreshTasks();
+    refreshApprovals();
+    refreshBriefings();
+    loadShipments();
+    refreshModels();
+    refreshReminders();
+    refreshPlans();
+    refreshProactiveConfig();
+    checkForUpdate(false);
+  }, [
+    settings.hubUrl,
+    settings.token,
+    refreshConnectors,
+    refreshTasks,
+    refreshApprovals,
+    refreshBriefings,
+    loadShipments,
+    refreshModels,
+    refreshPlans,
+    refreshReminders,
+    refreshProactiveConfig,
+    checkForUpdate,
+  ]);
+
+  // Refresh connectors whenever user opens the Connectors panel
+  useEffect(() => {
+    if (profileOpen && profileView === 'connectors') {
+      refreshConnectors();
+    }
+  }, [profileOpen, profileView, refreshConnectors]);
+
+  // Real-time SSE stream from CCA Hub (plugins, plugin data, reminders, tasks, inbox, ecosystem events)
+  useEffect(() => {
+    const token = settings.token.trim();
+    if (!token || (isNativeAndroid && !settings.hubUrl.trim())) return;
+    return connectHubStream(
+      { hubUrl: settings.hubUrl, token },
+      ({ event, data }) => {
+        const obj = data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
+        switch (event) {
+          case 'plugins.changed':
+            syncPluginsNow();
+            break;
+          case 'plugin.data': {
+            const pluginId = typeof obj.pluginId === 'string' ? obj.pluginId : '';
+            const storeData =
+              obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+                ? (obj.data as Record<string, unknown>)
+                : null;
+            if (pluginId && storeData) {
+              syncLocalPluginStoreFromRemote(pluginId, storeData);
+              emitHostPluginEvent({
+                event: 'pluginData',
+                payload: obj,
+                targetPluginId: pluginId,
+              });
+            }
+            break;
+          }
+          case 'reminders.changed':
+            refreshReminders();
+            emitHostPluginEvent({ event: 'reminders', payload: data });
+            break;
+          case 'plans.changed':
+            refreshPlans();
+            break;
+          case 'tasks.changed':
+            refreshTasks();
+            emitHostPluginEvent({ event: 'tasks', payload: data });
+            break;
+          case 'inbox.changed':
+            pollInbox();
+            break;
+          case 'ecosystem.event':
+            emitHostPluginEvent({ event: 'ecosystem', payload: data });
+            break;
+          case 'shipments.changed':
+            loadShipments();
+            break;
+          case 'connectors.changed':
+            refreshConnectors();
+            break;
+          case 'proactive.config':
+            refreshProactiveConfig();
+            break;
+          default:
+            break;
+        }
+      },
+      (connected) => {
+        if (connected) refreshConnectors();
+      }
+    );
+  }, [
+    settings.hubUrl,
+    settings.token,
+    syncPluginsNow,
+    emitHostPluginEvent,
+    loadShipments,
+    refreshConnectors,
+    refreshPlans,
+    refreshProactiveConfig,
+    refreshReminders,
+    refreshTasks,
+    pollInbox,
+  ]);
+
+  const updateThreadMessages = useCallback(
+    (sideId: string | null, updater: (prev: ChatMessage[]) => ChatMessage[]) => {
+      if (sideId) {
+        setSideChats((prev) =>
+          prev.map((c) => {
+            if (c.id !== sideId) return c;
+            const nextMsgs = updater(c.messages).slice(-60);
+            const firstUser = nextMsgs.find((m) => m.role === 'user');
+            const firstLabel =
+              firstUser?.content.replace(/\s+/g, ' ').trim().slice(0, 18) ||
+              (firstUser?.attachments?.length ? '图片与文件' : '');
+            const nextTitle = c.title === '新旁聊' && firstLabel ? firstLabel : c.title;
+            return { ...c, title: nextTitle, messages: nextMsgs, updatedAt: Date.now() };
+          })
+        );
+      } else {
+        setMessages(updater);
+      }
+    },
+    []
+  );
+
+  const handleAbortStream = useCallback((sideId: string | null) => {
+    const threadKey = sideId ?? 'main';
+    const active = activeStreamsRef.current.get(threadKey);
+    if (!active) {
+      syncStreamingThreads();
+      return;
+    }
+    active.abort();
+    activeStreamsRef.current.delete(threadKey);
+    updateThreadMessages(active.sideId, (prev) =>
+      finalizeInterruptedInList(prev, active.assistantId, false)
+    );
+    syncStreamingThreads();
+  }, [syncStreamingThreads, updateThreadMessages]);
+
+  const sendMessage = useCallback((text: string, opts?: SendMessageOptions) => {
+    const trimmed = text.trim();
+    const rawAttachments = opts?.attachments ?? [];
+    if (!trimmed && rawAttachments.length === 0) return;
+
+    const sideId = opts?.sideChatId ?? null;
+    const threadKey = sideId ?? 'main';
+    const isSide = Boolean(sideId);
+    let wasInterrupted = false;
+
+    const prevStream = activeStreamsRef.current.get(threadKey);
+    if (prevStream) {
+      wasInterrupted = true;
+      prevStream.abort();
+      activeStreamsRef.current.delete(threadKey);
+    }
+
+    const baseMsgsRaw = isSide && sideId
+      ? (sideChatsRef.current.find((c) => c.id === sideId)?.messages ?? [])
+      : messagesRef.current;
+
+    const baseMsgs = prevStream
+      ? finalizeInterruptedInList(baseMsgsRaw, prevStream.assistantId, true)
+      : baseMsgsRaw;
+
+    const updateActiveThread = (updater: (prev: ChatMessage[]) => ChatMessage[]) =>
+      updateThreadMessages(sideId, updater);
+
+    const detectedUrls = trimmed ? extractUrlsFromText(trimmed) : [];
+    const amapConn = cloudConnectorsRef.current.find((c) => c.id === 'amap');
+    const amapQueryRe = /(怎么走|怎么去|路线|导航|打车|地铁|公交|骑行|步行|驾车|多久到|多远|开车去|坐什么车|附近有什么|附近有|周边有|离我最近|查.*天气|明天天气|今天天气|会不会下雨)/;
+    const needsAmap = Boolean(trimmed) && amapQueryRe.test(trimmed) && amapConn?.access !== 'off';
+    const connQueryRe = /(飞书|feishu|lark|工作日程|公司日程|飞书任务|github|\bpr\b|pull request|\bci\b|actions|workflow|仓库|issue|rss|rsshub|订阅|公众号|更新|博客|论文|steam|打折|特惠|愿望单|史低|快递|物流|单号|包裹|发货|派送|驿站|顺丰|菜鸟|丰巢|天气|下雨|降雨|气温|空气|PM2\.?5|穿衣)/i;
+    const needsConnCtx = Boolean(trimmed) && connQueryRe.test(trimmed);
+    const needsMusicCtx = Boolean(trimmed) && /(在听|这首歌|播放|切歌|上一首|下一首|暂停|网易云|音乐)/i.test(trimmed);
+    const activeMcpServices = getActiveMcpServices(cloudConnectorsRef.current);
+    const hasRideOrFoodMcp = activeMcpServices.some((s) =>
+      s.id === 'amap-ride' || s.id === 'didi-ride' || s.id === 'luckin-mcp' || s.id === 'mcd-mcp'
+    );
+    const needsMcpLocation =
+      Boolean(trimmed) &&
+      !needsAmap &&
+      hasRideOrFoodMcp &&
+      permissionsRef.current.location &&
+      /(打车|叫车|网约车|滴滴|高德打车|瑞幸|咖啡|麦当劳|麦乐送|附近门店|最近的店)/i.test(trimmed);
+    const now = Date.now();
+    const userMsg: ChatMessage = {
+      id: `u-${now}`,
+      role: 'user',
+      content: trimmed,
+      createdAt: now,
+      ...(opts?.interject || wasInterrupted ? { interjected: true } : {}),
+      ...(rawAttachments.length > 0 ? { attachments: rawAttachments } : {}),
+    };
+    const initialSteps: ThinkingStep[] = [];
+    if (rawAttachments.length > 0) {
+      initialSteps.push({
+        id: 'upload',
+        kind: 'status',
+        label: '上传附件中',
+        status: 'running',
+        startedAt: now,
+      });
+    }
+    if (detectedUrls.length > 0) {
+      initialSteps.push({
+        id: 'links',
+        kind: 'link',
+        label: '读取链接内容',
+        status: 'running',
+        startedAt: now,
+      });
+    }
+    if (needsAmap) {
+      initialSteps.push({
+        id: 'amap',
+        kind: 'tool',
+        label: '正在查询高德地图…',
+        status: 'running',
+        startedAt: now,
+      });
+    }
+    if (needsConnCtx) {
+      initialSteps.push({
+        id: 'connectors',
+        kind: 'tool',
+        label: '正在查询连接器实时信息…',
+        status: 'running',
+        startedAt: now,
+      });
+    }
+
+    const assistantId = `a-${now + 1}`;
     const assistantMsg: ChatMessage = {
       id: assistantId,
       role: 'assistant',
       content: '',
-      thinking: '',
-      thinkingSteps: [],
-      createdAt: Date.now(),
+      createdAt: now,
       streaming: true,
+      thinkingStartedAt: now,
+      thinkingDone: false,
+      ...(initialSteps.length > 0 ? { thinkingSteps: initialSteps } : {}),
     };
 
-    const nextHistory = [...messages, userMsg];
-    setMessages([...nextHistory, assistantMsg]);
-    setStreaming(true);
-    setMood('thinking');
-
-    // Best-effort parallel context enrichment (location, links, 7 remote MCPs)
-    const urls = extractUrlsFromText(text);
-    const [mcpTools, linkRes, locRes] = await Promise.all([
-      discoverEnabledMcpTools(cloudConnectors).catch(() => []),
-      urls.length > 0 ? resolveLinks(settingsRef.current, urls).catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
-      permissions.location
-        ? ccaBridge.getCurrentLocation({ timeoutMs: 2500, maxAgeMs: 5 * 60_000 }).catch(() => undefined)
-        : Promise.resolve(undefined),
-    ]);
-
-    if (locRes?.ok && locRes.lat && locRes.lng) {
-      syncLocationContext(settingsRef.current, locRes).catch(() => {});
-      regeoLocation(settingsRef.current, locRes).catch(() => {});
+    const historyForApi = [...baseMsgs, userMsg];
+    updateActiveThread(() => [...historyForApi, assistantMsg]);
+    if (sideId === null) {
+      setOpenPluginId(null);
+      setComposerMenuOpen(false);
+      navigateTab('home');
     }
 
-    let rawAcc = '';
-    const { abort } = streamOpenClawChat(
-      nextHistory,
-      settingsRef.current,
-      {
-        onDelta: (chunk) => {
-          rawAcc += chunk;
-          setMood('speaking');
-          const { cleanText } = parseCcaActions(rawAcc);
-          setMessages((prev) =>
-            prev.map((m) => (m.id === assistantId ? { ...m, content: cleanText } : m))
-          );
+    const liveContext = {
+      events: eventsRef.current,
+      calendarEvents: calendarRef.current,
+      reminders: remindersRef.current,
+      plans: plansRef.current,
+      shipments: shipmentsRef.current,
+      permissions: permissionsRef.current,
+      memoryStore: loadMemoryStore(),
+      ...(activeMcpServices.length > 0 ? { activeMcpServices } : {}),
+    };
+
+    const sideThread = isSide && sideId
+      ? sideChatsRef.current.find((c) => c.id === sideId)
+      : null;
+    const effectiveSettings: CcaSettings = isSide && sideId
+      ? {
+          ...settingsRef.current,
+          sessionKey: sideThread?.sessionNonce
+            ? `cca-side-${sideId}-${sideThread.sessionNonce}`
+            : `cca-side-${sideId}`,
+        }
+      : settingsRef.current;
+
+    let cancelled = false;
+    let innerAbort: (() => void) | null = null;
+    const myAbort = () => {
+      cancelled = true;
+      innerAbort?.();
+    };
+    activeStreamsRef.current.set(threadKey, {
+      assistantId,
+      sideId,
+      abort: myAbort,
+      startedAt: now,
+    });
+    syncStreamingThreads();
+
+    const upsertStep = (
+      step: { id: string; kind: ThinkingStep['kind']; label: string; detail?: string; status: ThinkingStep['status'] }
+    ) => {
+      if (cancelled) return;
+      const t = Date.now();
+      updateActiveThread((prev) =>
+        prev.map((m) => {
+          if (m.id !== assistantId) return m;
+          const list = m.thinkingSteps ? [...m.thinkingSteps] : [];
+          const idx = list.findIndex((s) => s.id === step.id);
+          if (idx >= 0) {
+            list[idx] = {
+              ...list[idx],
+              label: step.label || list[idx].label,
+              detail: step.detail ?? list[idx].detail,
+              status: step.status,
+              ...(step.status === 'done' ? { endedAt: t } : {}),
+            };
+          } else {
+            list.push({
+              id: step.id,
+              kind: step.kind,
+              label: step.label,
+              detail: step.detail,
+              status: step.status,
+              startedAt: t,
+              ...(step.status === 'done' ? { endedAt: t } : {}),
+            });
+          }
+          return { ...m, thinkingSteps: list };
+        })
+      );
+    };
+
+    const startChatStream = (
+      resolvedLinks?: ResolvedLinkPreview[],
+      uploadedAttachments?: ChatAttachment[],
+      amapContext?: AmapAutoResult,
+      phoneLocation?: PhoneLocation,
+      nowPlaying?: NowPlayingInfo,
+      connectorSections?: ConnectorContextSection[],
+      mcpTools?: Awaited<ReturnType<typeof discoverEnabledMcpTools>>
+    ) => {
+      if (cancelled) return;
+      let acc = '';
+      let accThinking = '';
+      let thinkingClosed = false;
+
+      const finalUserMsg: ChatMessage = uploadedAttachments
+        ? { ...userMsg, attachments: uploadedAttachments }
+        : userMsg;
+      const apiHistory = uploadedAttachments ? [...baseMsgs, finalUserMsg] : historyForApi;
+
+      const handle = streamOpenClawChat(
+        apiHistory,
+        effectiveSettings,
+        {
+          onThinkingDelta: (chunk) => {
+            if (cancelled || !chunk) return;
+            accThinking += chunk;
+            updateActiveThread((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, thinking: accThinking } : m
+              )
+            );
+          },
+          onStep: (step) => {
+            if (cancelled) return;
+            upsertStep(step);
+          },
+          onConfirmTool: (req) =>
+            new Promise<boolean>((resolve) => {
+              setPendingMcpConfirm({ ...req, resolve });
+            }),
+          onDelta: (chunk) => {
+            if (cancelled) return;
+            acc += chunk;
+            const shouldCloseThinking = !thinkingClosed && acc.trim().length > 0;
+            if (shouldCloseThinking) thinkingClosed = true;
+            const closeAt = Date.now();
+            updateActiveThread((prev) =>
+              prev.map((m) => {
+                if (m.id !== assistantId) return m;
+                if (!shouldCloseThinking) {
+                  return { ...m, content: acc, statusHint: undefined };
+                }
+                const durationMs = m.thinkingStartedAt
+                  ? Math.max(100, closeAt - m.thinkingStartedAt)
+                  : undefined;
+                return {
+                  ...m,
+                  content: acc,
+                  statusHint: undefined,
+                  thinkingDone: true,
+                  ...(durationMs !== undefined ? { thinkingDurationMs: durationMs } : {}),
+                  ...(m.thinkingSteps
+                    ? {
+                        thinkingSteps: m.thinkingSteps.map((s) =>
+                          s.status === 'running' ? { ...s, status: 'done', endedAt: closeAt } : s
+                        ),
+                      }
+                    : {}),
+                };
+              })
+            );
+          },
+          onDone: () => {
+            if (cancelled) return;
+            const doneAt = Date.now();
+            const { cleanText, actions } = parseCcaActions(acc);
+            const autoExecuted: string[] = [];
+            let hasTrackAction = false;
+            let hasPlanAction = false;
+            let hasPickupAction = false;
+            actions.forEach((act, idx) => {
+              if (act.type === 'remind_track') {
+                hasTrackAction = true;
+                autoExecuted.push(String(idx));
+                executeCcaAction(act, settingsRef.current)
+                  .then((msg) => {
+                    refreshReminders();
+                    showToast(msg);
+                  })
+                  .catch(() => {});
+              } else if (act.type === 'plan_add') {
+                hasPlanAction = true;
+                autoExecuted.push(String(idx));
+                executeCcaAction(act, settingsRef.current)
+                  .then((msg) => {
+                    refreshPlans();
+                    showToast(msg);
+                  })
+                  .catch(() => {
+                    const t = (act.title || '').trim();
+                    if (!t) return;
+                    const nowTs = Date.now();
+                    setPlans((prev) => [
+                      {
+                        id: `plan-local-${nowTs}-${Math.random().toString(36).slice(2, 6)}`,
+                        title: t,
+                        timeframe: act.timeframe,
+                        note: act.note,
+                        priority: act.priority || 'normal',
+                        status: 'active',
+                        source: 'chat',
+                        createdAt: nowTs,
+                        updatedAt: nowTs,
+                      },
+                      ...prev,
+                    ]);
+                    showToast(`已加入近期计划：「${t}」`);
+                  });
+              } else if (act.type === 'plan_complete') {
+                hasPlanAction = true;
+                autoExecuted.push(String(idx));
+                executeCcaAction(act, settingsRef.current)
+                  .then((msg) => {
+                    refreshPlans();
+                    showToast(msg);
+                  })
+                  .catch(() => {
+                    const key = (act.id || act.title || '').trim().toLowerCase();
+                    if (!key) return;
+                    setPlans((prev) =>
+                      prev.map((p) =>
+                        p.id === act.id || p.title.trim().toLowerCase() === key
+                          ? { ...p, status: 'done', completedAt: Date.now(), updatedAt: Date.now() }
+                          : p
+                      )
+                    );
+                    showToast(`已完成近期计划：「${act.title}」`);
+                  });
+              } else if (act.type === 'pickup_add') {
+                hasPickupAction = true;
+                autoExecuted.push(String(idx));
+                executeCcaAction(act, settingsRef.current)
+                  .then((msg) => {
+                    if (act.pickupCode) {
+                      const codeKey = `PICKUP-${act.pickupCode.trim().toUpperCase()}`;
+                      setCollectedPickups((prev) => prev.filter((x) => x !== codeKey));
+                    }
+                    loadShipments();
+                    showToast(msg);
+                  })
+                  .catch((err) => {
+                    showToast(err instanceof Error ? err.message : '添加快递失败');
+                  });
+              } else if (act.type === 'memory_save' || act.type === 'memory_forget') {
+                autoExecuted.push(String(idx));
+                executeCcaAction(act, settingsRef.current)
+                  .then((msg) => {
+                    if (msg) showToast(msg);
+                  })
+                  .catch(() => {});
+              } else if (act.type === 'plugin_save' || act.type === 'plugin_delete') {
+                autoExecuted.push(String(idx));
+                executeCcaAction(act, settingsRef.current)
+                  .then((msg) => {
+                    syncPluginsNow();
+                    if (msg) showToast(msg);
+                  })
+                  .catch(() => {});
+              } else if (act.type === 'alarm') {
+                autoExecuted.push(String(idx));
+                executeCcaAction(act, settingsRef.current)
+                  .then((msg) => {
+                    showToast(msg);
+                  })
+                  .catch((err) => {
+                    const errMsg = err instanceof Error ? err.message : '创建闹钟失败';
+                    showToast(errMsg);
+                    updateActiveThread((prev) =>
+                      prev.map((m) =>
+                        m.id === assistantId
+                          ? {
+                              ...m,
+                              executedActionKeys: (m.executedActionKeys ?? []).filter(
+                                (k) => k !== String(idx)
+                              ),
+                            }
+                          : m
+                      )
+                    );
+                  });
+              }
+            });
+            updateActiveThread((prev) =>
+              prev.map((m) => {
+                if (m.id !== assistantId) return m;
+                const durationMs =
+                  m.thinkingDurationMs ??
+                  (m.thinkingStartedAt ? Math.max(100, doneAt - m.thinkingStartedAt) : undefined);
+                return {
+                  ...m,
+                  content: cleanText || '好哒，记下了。',
+                  streaming: false,
+                  thinkingDone: true,
+                  statusHint: undefined,
+                  ...(durationMs !== undefined ? { thinkingDurationMs: durationMs } : {}),
+                  ...(m.thinkingSteps
+                    ? {
+                        thinkingSteps: m.thinkingSteps.map((s) =>
+                          s.status === 'running' ? { ...s, status: 'done', endedAt: doneAt } : s
+                        ),
+                      }
+                    : {}),
+                  actions: actions.length > 0 ? actions : undefined,
+                  executedActionKeys: autoExecuted.length > 0 ? autoExecuted : undefined,
+                };
+              })
+            );
+            if (activeStreamsRef.current.get(threadKey)?.assistantId === assistantId) {
+              activeStreamsRef.current.delete(threadKey);
+              syncStreamingThreads();
+            }
+            syncPluginsNow();
+
+            // Local episode memory summarization for long conversations
+            const totalTurnMsgs = baseMsgs.length + 2;
+            if (settingsRef.current.memoryAutoSave && totalTurnMsgs >= 6 && totalTurnMsgs % 4 === 0) {
+              const ep = summarizeConversationLocally([
+                ...baseMsgs,
+                finalUserMsg,
+                { id: assistantId, role: 'assistant', content: cleanText, createdAt: doneAt },
+              ]);
+              if (ep) {
+                saveMemoryStore(appendEpisodeSummary(loadMemoryStore(), ep));
+              }
+            }
+
+            const timeHintRe = /明天|后天|大后天|下周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}月\d{1,2}[日号]|\d{1,2}[:点时]|每天|每周|每月|工作日|周末|早睡|天气|喝水|吃药|取快递|提醒我|记得|别忘|截止|面试|开会|体检|复查|还款|交房租|航班|高铁|火车|预约|生日|纪念日/;
+            const planHintRe = /计划|打算|准备|安排|想做|目标|近期|这周|本周|周末|下周|加到计划|记一下计划/;
+            const pickupHintRe = /快递|取件码|取餐码|取茶码|包裹|运单|单号|驿站|菜鸟|丰巢|驿小哥|顺丰|中通|圆通|申通|韵达|极兔|京东物流|加到快递|记个快递/;
+            const needRem = !hasTrackAction && settingsRef.current.proactiveChatReminders && timeHintRe.test(trimmed);
+            const needPlan = !hasPlanAction && planHintRe.test(trimmed);
+            const needPickup = !hasPickupAction && pickupHintRe.test(trimmed);
+            if (trimmed && (needRem || needPlan || needPickup)) {
+              extractChatReminders(settingsRef.current, trimmed, cleanText, {
+                skipReminders: !needRem,
+                skipPlans: !needPlan,
+                skipPickups: !needPickup,
+              })
+                .then((res) => {
+                  if (res.added && res.added.length > 0) {
+                    refreshReminders();
+                    showToast(`已记住「${res.added[0].title}」，临近前会提醒你`);
+                  }
+                  if (res.addedPlans && res.addedPlans.length > 0) {
+                    refreshPlans();
+                    showToast(`已加入近期计划：「${res.addedPlans[0].title}」`);
+                  }
+                  if (res.addedShipments && res.addedShipments.length > 0) {
+                    loadShipments();
+                    const s = res.addedShipments[0];
+                    showToast(
+                      s.pickupCode
+                        ? `已添加取件码 ${s.pickupCode}`
+                        : `已添加快递：${s.label || s.carrierName || s.trackingNo}`
+                    );
+                  }
+                })
+                .catch(() => {});
+            }
+          },
+          onError: (errMsg) => {
+            if (cancelled) return;
+            const errAt = Date.now();
+            updateActiveThread((prev) =>
+              prev.map((m) => {
+                if (m.id !== assistantId) return m;
+                const durationMs =
+                  m.thinkingDurationMs ??
+                  (m.thinkingStartedAt ? Math.max(0, errAt - m.thinkingStartedAt) : undefined);
+                return {
+                  ...m,
+                  content: `好像暂时没连上模型：${errMsg}`,
+                  streaming: false,
+                  thinkingDone: true,
+                  statusHint: undefined,
+                  error: true,
+                  ...(durationMs !== undefined ? { thinkingDurationMs: durationMs } : {}),
+                };
+              })
+            );
+            if (activeStreamsRef.current.get(threadKey)?.assistantId === assistantId) {
+              activeStreamsRef.current.delete(threadKey);
+              syncStreamingThreads();
+            }
+          },
         },
-        onThinkingDelta: (tk) => {
-          setMessages((prev) =>
-            prev.map((m) => (m.id === assistantId ? { ...m, thinking: (m.thinking || '') + tk } : m))
-          );
-        },
-        onStep: (st: ThinkingStep) => {
-          setMessages((prev) =>
-            prev.map((m) => {
-              if (m.id !== assistantId) return m;
-              const steps = [...(m.thinkingSteps || [])];
-              const idx = steps.findIndex((s) => s.id === st.id);
-              if (idx >= 0) steps[idx] = st; else steps.push(st);
-              return { ...m, thinkingSteps: steps };
+        {
+          ...liveContext,
+          ...(resolvedLinks && resolvedLinks.length > 0 ? { resolvedLinks } : {}),
+          ...(uploadedAttachments && uploadedAttachments.length > 0
+            ? { attachments: uploadedAttachments }
+            : {}),
+          ...(amapContext ? { amapContext } : {}),
+          ...(phoneLocation ? { location: phoneLocation } : {}),
+          ...(nowPlaying ? { nowPlaying } : {}),
+          ...(connectorSections && connectorSections.length > 0 ? { connectorSections } : {}),
+          ...(mcpTools && mcpTools.length > 0 ? { mcpTools } : {}),
+        }
+      );
+      innerAbort = handle.abort;
+    };
+
+    const prepareAndStream = async () => {
+      let finalAttachments: ChatAttachment[] | undefined;
+      let finalLinks: ResolvedLinkPreview[] | undefined;
+      let finalAmap: AmapAutoResult | undefined;
+      let finalLocation: PhoneLocation | undefined;
+      let finalNowPlaying: NowPlayingInfo | undefined;
+      let finalConnSections: ConnectorContextSection[] | undefined;
+
+      if (rawAttachments.length > 0) {
+        const cur = settingsRef.current;
+        const canUpload = Boolean(cur.token.trim()) && (!isNativeAndroid || Boolean(cur.hubUrl.trim()));
+        if (canUpload) {
+          finalAttachments = await Promise.all(
+            rawAttachments.map(async (att) => {
+              if (!att.dataUrl) return att;
+              try {
+                const res = await uploadAttachment(cur, {
+                  name: att.name,
+                  mimeType: att.mimeType,
+                  dataBase64: att.dataUrl,
+                });
+                const item = res.item;
+                return {
+                  ...att,
+                  id: item.id,
+                  size: item.size,
+                  workspacePath: item.workspacePath,
+                  extractedText: item.extractedText,
+                  previewUrl:
+                    item.kind === 'image'
+                      ? buildUploadPreviewUrl(cur, item.previewPath) || att.previewUrl
+                      : undefined,
+                };
+              } catch {
+                return att;
+              }
             })
           );
-        },
-        onConfirmTool: (info) =>
-          new Promise<boolean>((resolve) => {
-            setPendingConfirm({ ...info, resolve });
-          }),
-        onDone: () => {
-          abortRef.current = null;
-          setStreaming(false);
-          const { cleanText, actions } = parseCcaActions(rawAcc);
-          const silentTypes = new Set(['memory_save', 'memory_forget', 'plugin_save', 'plugin_delete', 'plan_add', 'plan_complete', 'pickup_add', 'remind_track', 'alarm']);
-          const silentActs = actions.filter((a) => silentTypes.has(a.type));
-          const cardActs = actions.filter((a) => !['memory_save', 'memory_forget', 'plugin_save', 'plugin_delete'].includes(a.type));
-
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantId ? { ...m, content: cleanText || '好啦～', actions: cardActs, streaming: false } : m
-            )
+          if (cancelled) return;
+          updateActiveThread((prev) =>
+            prev.map((m) => (m.id === userMsg.id ? { ...m, attachments: finalAttachments } : m))
           );
-          for (const sa of silentActs) {
-            void handleActionClick(sa, true);
-          }
+          upsertStep({ id: 'upload', kind: 'status', label: `已接收 ${finalAttachments.length} 个附件`, status: 'done' });
+        } else {
+          finalAttachments = rawAttachments;
+          upsertStep({ id: 'upload', kind: 'status', label: '附件仅本地发送', status: 'done' });
+        }
+      }
 
-          // Auto summarize long conversation episodes locally
-          const fullMsgs = [...nextHistory, { ...assistantMsg, content: cleanText, streaming: false }];
-          if (fullMsgs.length >= 8 && fullMsgs.length % 6 === 0) {
-            const ep = summarizeConversationLocally(fullMsgs);
-            if (ep) {
-              saveMemoryStore(appendEpisodeSummary(loadMemoryStore(), ep));
-            }
+      if (detectedUrls.length > 0) {
+        try {
+          const res = await resolveLinks(settingsRef.current, detectedUrls);
+          if (cancelled) return;
+          finalLinks = Array.isArray(res.items) ? res.items : [];
+          if (finalLinks.length > 0) {
+            updateActiveThread((prev) =>
+              prev.map((m) => (m.id === userMsg.id ? { ...m, links: finalLinks } : m))
+            );
           }
-          setMood('happy');
-          setTimeout(() => setMood('idle'), 1800);
-        },
-        onError: (errMsg) => {
-          abortRef.current = null;
-          setStreaming(false);
-          setMood('error');
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantId ? { ...m, content: `哎呀，出错了：${errMsg}`, streaming: false } : m
-            )
-          );
-          setTimeout(() => setMood('idle'), 2600);
+          upsertStep({ id: 'links', kind: 'link', label: '已读取网页链接', status: 'done' });
+        } catch {
+          if (cancelled) return;
+          upsertStep({ id: 'links', kind: 'link', label: '链接暂未读取', status: 'done' });
+        }
+      }
+
+      if (needsAmap) {
+        try {
+          if (permissionsRef.current.location) {
+            const loc = await ccaBridge
+              .getCurrentLocation({ timeoutMs: 4500, maxAgeMs: 180_000 })
+              .catch(() => null);
+            if (loc?.ok) finalLocation = loc;
+          }
+          if (cancelled) return;
+          finalAmap = await autoResolveAmap(settingsRef.current, {
+            text: trimmed,
+            location: finalLocation,
+          });
+          if (cancelled) return;
+          const stepLabel = finalAmap.ok
+            ? finalAmap.kind === 'route'
+              ? '已获取高德实时路线'
+              : finalAmap.kind === 'poi'
+                ? '已查询附近地点'
+                : '已获取实时天气'
+            : !finalAmap.configured
+              ? '高德未配置 Key，将直接跳转'
+              : finalAmap.needsLocation
+                ? '待确认起点或定位权限'
+                : '已完成高德查询';
+          upsertStep({ id: 'amap', kind: 'tool', label: stepLabel, status: 'done' });
+        } catch {
+          if (cancelled) return;
+          upsertStep({ id: 'amap', kind: 'tool', label: '高德查询暂不可用', status: 'done' });
+        }
+      }
+
+      if (needsMcpLocation && !finalLocation) {
+        try {
+          const loc = await ccaBridge
+            .getCurrentLocation({ timeoutMs: 3500, maxAgeMs: 180_000 })
+            .catch(() => null);
+          if (loc?.ok) finalLocation = loc;
+        } catch {}
+      }
+
+      if (needsMusicCtx) {
+        try {
+          const np = await ccaBridge.getNowPlaying();
+          if (np?.ok) finalNowPlaying = np;
+        } catch {}
+      }
+
+      if (needsConnCtx) {
+        try {
+          const res = await fetchConnectorContext(settingsRef.current, {
+            text: trimmed,
+            location: finalLocation,
+          });
+          if (cancelled) return;
+          if (Array.isArray(res.sections) && res.sections.length > 0) {
+            finalConnSections = res.sections;
+            upsertStep({
+              id: 'connectors',
+              kind: 'tool',
+              label: `已同步 ${res.sections.map((s) => s.title).join(' / ')}`,
+              status: 'done',
+            });
+          } else {
+            upsertStep({ id: 'connectors', kind: 'tool', label: '已完成连接器检查', status: 'done' });
+          }
+        } catch {
+          if (cancelled) return;
+          upsertStep({ id: 'connectors', kind: 'tool', label: '连接器暂不可用', status: 'done' });
+        }
+      }
+
+      let mcpTools: Awaited<ReturnType<typeof discoverEnabledMcpTools>> = [];
+      if (activeMcpServices.length > 0) {
+        try {
+          mcpTools = await discoverEnabledMcpTools(cloudConnectorsRef.current);
+        } catch {}
+      }
+
+      startChatStream(finalLinks, finalAttachments, finalAmap, finalLocation, finalNowPlaying, finalConnSections, mcpTools);
+    };
+
+    if (rawAttachments.length > 0 || detectedUrls.length > 0 || needsAmap || needsMcpLocation || needsConnCtx || needsMusicCtx || activeMcpServices.length > 0) {
+      void prepareAndStream();
+    } else {
+      startChatStream();
+    }
+  }, [loadShipments, navigateTab, refreshPlans, refreshReminders, showToast, syncPluginsNow, syncStreamingThreads, updateThreadMessages]);
+
+  const handleClearMessages = useCallback((sideId: string | null) => {
+    if (sideId) {
+      const active = activeStreamsRef.current.get(sideId);
+      if (active) {
+        active.abort();
+        activeStreamsRef.current.delete(sideId);
+        syncStreamingThreads();
+      }
+      setSideChats((prev) =>
+        prev.map((c) =>
+          c.id === sideId
+            ? {
+                ...c,
+                title: '新旁聊',
+                messages: [],
+                sessionNonce: (c.sessionNonce ?? 0) + 1,
+                updatedAt: Date.now(),
+              }
+            : c
+        )
+      );
+      showToast('已清空当前旁聊');
+      return;
+    }
+    if (messagesRef.current.length === 0) return;
+    const active = activeStreamsRef.current.get('main');
+    if (active) {
+      active.abort();
+      activeStreamsRef.current.delete('main');
+      syncStreamingThreads();
+    }
+    lastClearedMessagesRef.current = messagesRef.current;
+    setMessages([]);
+    showToast(
+      '已开启新对话',
+      {
+        label: '撤销',
+        onAction: () => {
+          if (lastClearedMessagesRef.current.length > 0) {
+            setMessages(lastClearedMessagesRef.current);
+            lastClearedMessagesRef.current = [];
+          }
+          setToast(null);
         },
       },
-      {
-        events,
-        calendarEvents,
-        reminders,
-        plans,
-        shipments,
-        permissions,
-        resolvedLinks: linkRes.items,
-        location: locRes,
-        mcpTools,
-        memoryStore: loadMemoryStore(),
-      }
+      5000
     );
-    abortRef.current = abort;
-  }, [attachments, calendarEvents, cloudConnectors, events, handleActionClick, messages, permissions, plans, reminders, shipments, showToast, streaming]);
+  }, [showToast, syncStreamingThreads]);
 
-  const startNewChat = () => {
-    if (messages.length >= 4) {
-      const ep = summarizeConversationLocally(messages);
-      if (ep) saveMemoryStore(appendEpisodeSummary(loadMemoryStore(), ep));
-      setMemoryCount(loadMemoryStore().facts.length);
+  const handleNewSideChat = useCallback(() => {
+    const id = `sc-${Date.now()}`;
+    const thread: SideChatThread = {
+      id,
+      title: '新旁聊',
+      messages: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    setSideChats((prev) => [thread, ...prev].slice(0, 30));
+    setOpenPluginId(null);
+    setActiveSideChatId(id);
+  }, []);
+
+  const handleDeleteSideChat = useCallback((id: string) => {
+    const active = activeStreamsRef.current.get(id);
+    if (active) {
+      active.abort();
+      activeStreamsRef.current.delete(id);
+      syncStreamingThreads();
     }
-    abortRef.current?.();
-    setMessages([]);
-    setStreaming(false);
-    setMood('idle');
-    showToast('已开始新对话（过往摘要已存入回忆）');
+    setSideChats((prev) => prev.filter((c) => c.id !== id));
+    if (activeSideChatIdRef.current === id) {
+      setActiveSideChatId(null);
+    }
+  }, [syncStreamingThreads]);
+
+  const handleMarkActionExecuted = useCallback(
+    (sideId: string | null, msgId: string, actionKey: string) => {
+      updateThreadMessages(sideId, (prev) =>
+        prev.map((m) =>
+          m.id === msgId
+            ? { ...m, executedActionKeys: Array.from(new Set([...(m.executedActionKeys ?? []), actionKey])) }
+            : m
+        )
+      );
+    },
+    [updateThreadMessages]
+  );
+
+  const handleCreateMission = useCallback(
+    async (goal: string) => {
+      try {
+        await createTask(settingsRef.current, { goal, autoPush: true });
+        await refreshTasks();
+        setActiveSideChatId(null);
+        navigateTab('tasks');
+        setTasksSub('list');
+        showToast('已开始后台执行');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '派发失败');
+      }
+    },
+    [navigateTab, refreshTasks, showToast]
+  );
+
+  const handleRunBriefing = useCallback(async () => {
+    setBriefingRunning(true);
+    try {
+      const res = await runBriefingNow(settingsRef.current, 'evening', false);
+      if (res.latest) setBriefing(res.latest);
+    } catch {
+      showToast('刷新失败');
+    } finally {
+      setBriefingRunning(false);
+    }
+  }, [showToast]);
+
+  const handleIncomingShare = useCallback(
+    (item: SharedItem) => {
+      setShareHistory((prev) => [item, ...prev.filter((i) => i.id !== item.id)]);
+      setActiveSideChatId(null);
+      if (settingsRef.current.autoSendShare) {
+        sendMessage(`总结并处理这段分享内容：\n${[item.subject, item.text].filter(Boolean).join('\n')}`, {
+          sideChatId: null,
+        });
+      } else {
+        setPendingShare(item);
+        navigateTab('home');
+      }
+    },
+    [navigateTab, sendMessage]
+  );
+
+  const sendMessageRef = useRef(sendMessage);
+  sendMessageRef.current = sendMessage;
+  const handleIncomingShareRef = useRef(handleIncomingShare);
+  handleIncomingShareRef.current = handleIncomingShare;
+
+  useEffect(() => {
+    refreshPermissions();
+    refreshInbox();
+    refreshCalendar();
+
+    let cancelled = false;
+    const handles: Array<{ remove: () => Promise<void> }> = [];
+    const register = async (p: Promise<{ remove: () => Promise<void> }>) => {
+      const h = await p;
+      if (cancelled) {
+        h.remove().catch(() => {});
+      } else {
+        handles.push(h);
+      }
+    };
+    (async () => {
+      const pending = await ccaBridge.consumePendingShare();
+      if (!cancelled && pending.items.length > 0) handleIncomingShareRef.current(pending.items[0]);
+      const logs = await ccaBridge.consumeNotificationActions();
+      if (!cancelled && logs.items.length > 0) setActionLogs((prev) => [...logs.items, ...prev].slice(0, 40));
+
+      await register(
+        ccaBridge.addListener('capturedEvent', (ev) => {
+          const cur = settingsRef.current;
+          if (ev.source !== 'sms' && ev.source !== 'notification') return;
+          if (ev.source === 'sms' && !cur.smsListenerEnabled) return;
+          if (cur.filterOtp && /验证码|动态密码|动态码|校验码|verification code|OTP/i.test(`${ev.title} ${ev.body}`)) return;
+          setEvents((prev) => [ev, ...prev.filter((p) => p.id !== ev.id)].slice(0, 120));
+          // Hard privacy gate: WeChat events stay strictly local for pickup cards / lockscreen big-code UI.
+          if (isWeChatEvent(ev)) return;
+          emitHostPluginEvent({ event: 'captured', payload: ev });
+          if (ev.source === 'sms') {
+            emitHostPluginEvent({ event: 'sms', payload: ev });
+          }
+          // Non-OTP, non-WeChat events forward to Hub so subscribed plugins can build cards.
+          const matched = matchesKeywords(`${ev.title} ${ev.body}`, cur.keywords, cur.filterOtp);
+          if (cur.backgroundAgent) {
+            postPhoneEvent(cur, ev, true).catch(() => {});
+          }
+          if (matched.length > 0 && cur.autoSendCaptured) {
+            const label = ev.source === 'sms' ? '新短信' : `新通知（${ev.app || '应用'}）`;
+            sendMessageRef.current(`${label}：\n${ev.title}\n${ev.body}`, {
+              sideChatId: null,
+            });
+          }
+        })
+      );
+      await register(ccaBridge.addListener('shareReceived', (item) => handleIncomingShareRef.current(item)));
+      await register(ccaBridge.addListener('notificationAction', (log) => setActionLogs((prev) => [log, ...prev].slice(0, 40))));
+      await register(ccaBridge.addListener('hubInbox', (item) => deliverProactiveItemsToChat([item])));
+      await register(
+        ccaBridge.addListener('phoneAgentStatus', (ev) => {
+          if (!ev?.state) return;
+          if (
+            ev.state === 'handoff_payment' ||
+            ev.state === 'done' ||
+            ev.state === 'need_user' ||
+            ev.state === 'stopped' ||
+            ev.state === 'error'
+          ) {
+            showToast(
+              ev.statusText ||
+                (ev.state === 'handoff_payment'
+                  ? '已到付款页，请核对后亲自付款'
+                  : ev.state === 'done'
+                    ? '代点单已完成'
+                    : '已停止代点单')
+            );
+          }
+        })
+      );
+      await register(ccaBridge.addListener('updateProgress', (ev) => setUpdateProgress(ev)));
+      await register(
+        ccaBridge.addListener('backPressed', () => {
+          const s = backStateRef.current;
+          if (s.lightboxOpen) {
+            setLightboxImage(null);
+            return;
+          }
+          if (s.pluginMenuOpen) {
+            setPluginMenuOpen(false);
+            return;
+          }
+          if (s.composerMenuOpen) {
+            setComposerMenuOpen(false);
+            return;
+          }
+          if (s.modelPickerOpen) {
+            setModelPickerOpen(false);
+            return;
+          }
+          if (s.profileOpen) {
+            if (s.profileView !== 'root') {
+              setProfileView('root');
+            } else {
+              setProfileOpen(false);
+            }
+            return;
+          }
+          if (s.sidebarOpen) {
+            setSidebarOpen(false);
+            return;
+          }
+          if (s.activeSideChatId) {
+            setActiveSideChatId(null);
+            return;
+          }
+          if (s.openPluginId) {
+            setPluginMenuOpen(false);
+            setOpenPluginId(null);
+            navigateTab('home');
+            return;
+          }
+          if (s.tab !== 'home') {
+            navigateTab('home');
+            return;
+          }
+          const nowTs = Date.now();
+          if (nowTs - lastBackAtRef.current < 2000) {
+            lastBackAtRef.current = 0;
+            ccaBridge.minimizeApp().catch(() => {});
+          } else {
+            lastBackAtRef.current = nowTs;
+            showToast('再返回一次退出应用');
+          }
+        })
+      );
+    })();
+
+    return () => {
+      cancelled = true;
+      for (const h of handles) h.remove().catch(() => {});
+    };
+  }, [deliverProactiveItemsToChat, navigateTab, refreshCalendar, refreshInbox, refreshPermissions, showToast]);
+
+  useEffect(() => {
+    if (!pluginMenuOpen && !lightboxImage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (lightboxImage) setLightboxImage(null);
+      else if (pluginMenuOpen) setPluginMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pluginMenuOpen, lightboxImage]);
+
+  const updateSettings = (patch: Partial<CcaSettings>) => {
+    const nextTheme = patch.theme;
+    if (nextTheme && nextTheme !== settingsRef.current.theme && !prefersReducedMotion()) {
+      const doc = document as unknown as {
+        startViewTransition?: (
+          arg: { update: () => void; types?: string[] } | (() => void)
+        ) => unknown;
+      };
+      if (typeof doc.startViewTransition === 'function') {
+        const apply = () => {
+          flushSync(() => setSettings((prev) => ({ ...prev, ...patch })));
+          document.documentElement.setAttribute('data-theme', nextTheme);
+        };
+        try {
+          doc.startViewTransition({ update: apply, types: ['theme-fade'] });
+          return;
+        } catch {
+          try {
+            doc.startViewTransition(apply);
+            return;
+          } catch {
+            // Fall through to standard update
+          }
+        }
+      }
+    }
+    setSettings((prev) => ({ ...prev, ...patch }));
   };
 
-  const openProfileAt = (v: ProfileView) => {
-    setProfileView(v);
-    setProfileOpen(true);
+  const handleOpenLinkInVm = useCallback((url?: string) => {
+    setActiveSideChatId(null);
+    setOpenPluginId(null);
+    navigateTab('tasks');
+    setTasksSub('vm');
+    const target = (url || '').trim();
+    if (!target) return;
+    showToast('正在云端浏览器打开…');
+    navigateVm(settingsRef.current, target).catch((err) => {
+      showToast(err instanceof Error ? err.message : '云端浏览器打开失败');
+    });
+  }, [navigateTab, showToast]);
+
+  const handleOpenPlugin = (plugin: InstalledPlugin) => {
+    setPluginMenuOpen(false);
+    setActiveSideChatId(null);
+    if (plugin.status === 'pending') {
+      setOpenPluginId(null);
+      navigateTab('approvals');
+      showToast('请先批准插件权限');
+      return;
+    }
+    setOpenPluginId(plugin.id);
   };
 
-  const activePlugin = openPluginId ? plugins.find((p) => p.id === openPluginId) : undefined;
+  const handlePluginNavigate = useCallback((target: string) => {
+    const clean = target.trim().replace(/^#/, '');
+    if (!clean) return;
+    setActiveSideChatId(null);
+    if (clean.startsWith('plugin/')) {
+      const targetId = clean.slice('plugin/'.length);
+      const found = clawPluginsState.installed.find((p) => p.id === targetId);
+      if (found) {
+        if (found.status === 'pending') {
+          setOpenPluginId(null);
+          navigateTab('approvals');
+          showToast('请先批准插件权限');
+        } else {
+          setOpenPluginId(found.id);
+        }
+      } else {
+        showToast('未找到目标插件');
+      }
+      return;
+    }
+    setOpenPluginId(null);
+    if (clean === 'home') navigateTab('home');
+    else if (clean === 'feed') navigateTab('feed');
+    else if (clean === 'tasks/vm' || clean === 'vm') {
+      setTasksSub('vm');
+      navigateTab('tasks');
+    } else if (clean === 'tasks') {
+      setTasksSub('list');
+      navigateTab('tasks');
+    } else if (clean === 'approvals') navigateTab('approvals');
+  }, [clawPluginsState.installed, navigateTab, showToast]);
+
+  const handlePluginSendChat = useCallback((prompt: string, opts?: PluginChatOptions) => {
+    const trimmed = prompt.trim();
+    if (!trimmed) return;
+    if (opts?.newSideChat) {
+      const id = `sc-${Date.now()}`;
+      const thread: SideChatThread = {
+        id,
+        title: trimmed.replace(/\s+/g, ' ').slice(0, 18) || '新旁聊',
+        messages: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      const nextSideChats = [thread, ...sideChatsRef.current].slice(0, 30);
+      sideChatsRef.current = nextSideChats;
+      setSideChats(nextSideChats);
+      if (opts?.switchToChat !== false) {
+        activeSideChatIdRef.current = id;
+        setOpenPluginId(null);
+        setActiveSideChatId(id);
+      }
+      sendMessageRef.current(trimmed, { sideChatId: id });
+      return;
+    }
+    if (opts?.switchToChat !== false) {
+      setOpenPluginId(null);
+      setActiveSideChatId(null);
+      navigateTab('home');
+    }
+    sendMessageRef.current(trimmed, { sideChatId: null });
+  }, [navigateTab]);
+
+  const activeSideChat = activeSideChatId
+    ? sideChats.find((c) => c.id === activeSideChatId) || null
+    : null;
+  const isMainStreaming = streamingThreadIds.includes('main');
+  const isActiveSideChatStreaming = Boolean(
+    activeSideChat && streamingThreadIds.includes(activeSideChat.id)
+  );
+  const streamingSideChatIds = streamingThreadIds.filter((k) => k !== 'main');
+
+  const pendingPluginList = clawPluginsState.installed.filter((p) => p.status === 'pending');
+  const totalPendingApprovals = pendingApprovals.length + pendingPluginList.length;
+  const activeTaskCount = tasks.filter((t) => t.status === 'running' || t.status === 'waiting_approval').length;
+  const openPlugin = openPluginId ? clawPluginsState.installed.find((p) => p.id === openPluginId) || null : null;
+
+  const activeModelLabel = (() => {
+    const pid = settings.activeProviderId || 'deepseek';
+    if (pid === 'custom') {
+      return (settings.customModelId || settings.activeModelId || '自定义模型').trim();
+    }
+    const preset = getProviderPreset(pid);
+    const modelId = settings.activeModelId || preset.models[0]?.id || '';
+    const modelMeta = getModelPreset(pid, modelId);
+    return modelMeta?.name || modelId || preset.shortName;
+  })();
+
+  const hasUpdate = isRemoteNewer(appInfo, remoteUpdate);
+
+  const openModelPicker = () => {
+    refreshModels();
+    setModelPickerOpen(true);
+  };
+
+  const pageTitle =
+    tab === 'feed' ? '动态' : tab === 'tasks' ? '目标' : tab === 'approvals' ? '审批' : '';
+  const latestMainMsg = messages[messages.length - 1];
+  const isWaitingFirstToken = Boolean(
+    isMainStreaming &&
+      latestMainMsg &&
+      latestMainMsg.role === 'assistant' &&
+      !latestMainMsg.content.trim()
+  );
+  const globalCompanionMood: CompanionMood = isMainStreaming
+    ? isWaitingFirstToken
+      ? 'thinking'
+      : 'speaking'
+    : activeTaskCount > 0
+      ? 'working'
+      : 'idle';
+  const companionSkin = settings.orbSkin || 'azure';
+  const companionFace = settings.companionFace ?? true;
+  const companionStatusLabel = isMainStreaming
+    ? isWaitingFirstToken
+      ? 'CCA 思考中…'
+      : 'CCA 回复中…'
+    : activeTaskCount > 0
+      ? `${activeTaskCount} 个目标运行中`
+      : '';
+  const hasStreamingSideChat = streamingSideChatIds.length > 0;
+  const firstStreamingSideChat = hasStreamingSideChat
+    ? sideChats.find((c) => c.id === streamingSideChatIds[0]) || null
+    : null;
+  const firstSideLatestMsg = firstStreamingSideChat?.messages[firstStreamingSideChat.messages.length - 1];
+  const isSideWaitingFirstToken = Boolean(
+    firstStreamingSideChat &&
+      firstSideLatestMsg &&
+      firstSideLatestMsg.role === 'assistant' &&
+      !firstSideLatestMsg.content.trim()
+  );
+  const floatingCompanionMood: CompanionMood = isMainStreaming
+    ? globalCompanionMood
+    : hasStreamingSideChat
+      ? isSideWaitingFirstToken
+        ? 'thinking'
+        : 'speaking'
+      : activeTaskCount > 0
+        ? 'working'
+        : 'idle';
+  const floatingCompanionLabel = isMainStreaming
+    ? companionStatusLabel
+    : hasStreamingSideChat
+      ? isSideWaitingFirstToken
+        ? '旁聊思考中…'
+        : '旁聊回复中…'
+      : companionStatusLabel;
+  const showFloatingCompanion =
+    !openPlugin &&
+    !activeSideChat &&
+    tab !== 'home' &&
+    (isMainStreaming || hasStreamingSideChat || activeTaskCount > 0);
+  const titleKey = openPlugin
+    ? `plugin-${openPlugin.id}`
+    : tab === 'home'
+      ? messages.length > 0
+        ? 'home-chat-main'
+        : 'home-empty'
+      : `page-${tab}`;
 
   return (
     <div className="cca-shell">
-      <div className="cca-mist-top" aria-hidden="true" />
+      {/* Subtle misty atmospheric gradient at top of Home & Full-screen Plugin */}
+      <div
+        className="cca-mist-top"
+        aria-hidden="true"
+        style={{ opacity: openPlugin || tab === 'home' ? 1 : 0 }}
+      />
 
-      {/* Header */}
-      <header className="cca-topbar">
-        <div className="flex items-center gap-2 min-w-0">
-          {openPluginId ? (
-            <button type="button" className="cca-icon-btn" onClick={() => setOpenPluginId(null)} aria-label="返回">
-              <ArrowLeft size={18} />
-            </button>
-          ) : (
-            <CompanionOrb
-              size="sm"
-              skin={settings.orbSkin}
-              mood={mood}
-              showFace={settings.companionFace}
-              interactive
-              onPoke={() => {
-                setMood('happy');
-                setTimeout(() => setMood('idle'), 1200);
-              }}
-            />
-          )}
-          <div className="min-w-0">
-            <div className="font-semibold text-[16px] text-[var(--text)] leading-tight truncate">
-              {activePlugin ? activePlugin.name : 'Zest · 小脆橙'}
-            </div>
-            {!activePlugin && (
-              <button
-                type="button"
-                className="bg-transparent border-0 p-0 text-[11.5px] text-[var(--text-muted)] flex items-center gap-1 max-w-[190px]"
-                onClick={() => setModelPickerOpen(true)}
-              >
-                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${activeLlm ? 'bg-[var(--ok)]' : 'bg-[var(--amber)]'}`} />
-                <span className="truncate">{activeLlm ? `${activeLlm.providerName} · ${activeLlm.model}` : '点击填写 API Key'}</span>
-              </button>
+      <header
+        className={`cca-topbar ${!openPlugin && tab !== 'home' ? 'cca-topbar-solid' : ''}`}
+        onClick={() => pluginMenuOpen && setPluginMenuOpen(false)}
+      >
+        {openPlugin ? (
+          <button
+            type="button"
+            aria-label="返回主页面"
+            className="cca-circle-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              setPluginMenuOpen(false);
+              setOpenPluginId(null);
+              setActiveSideChatId(null);
+              navigateTab('home');
+            }}
+          >
+            <ArrowLeft size={18} strokeWidth={2.1} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            aria-label="菜单"
+            className="cca-circle-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              setPluginMenuOpen(false);
+              setSidebarOpen(true);
+            }}
+          >
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <path d="M4 6.5H14M4 11.5H14" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+            </svg>
+            {(hasUpdate || totalPendingApprovals > 0) && (
+              <span
+                className="w-2 h-2 rounded-full bg-[var(--amber)] border border-[var(--surface)] absolute top-1.5 right-1.5"
+                aria-hidden="true"
+              />
             )}
+          </button>
+        )}
+
+        {/* Center Identity / Title */}
+        <div className="flex-1 min-w-0 flex items-center justify-center px-2">
+          <div
+            key={titleKey}
+            className="flex items-center justify-center min-w-0 max-w-full cca-topbar-title-enter"
+          >
+            {openPlugin ? (
+              <div className="flex items-center gap-2 min-w-0 max-w-full">
+                <CompanionOrb
+                  size="sm"
+                  mood={globalCompanionMood}
+                  skin={companionSkin}
+                  showFace={companionFace}
+                  calm={globalCompanionMood === 'idle'}
+                />
+                <span className="font-semibold text-[15px] text-[var(--text)] truncate">
+                  {openPlugin.name}
+                </span>
+              </div>
+            ) : tab === 'home' && messages.length > 0 ? (
+              <div className="flex items-center gap-2 min-w-0 max-w-full">
+                <CompanionOrb
+                  size="sm"
+                  mood={globalCompanionMood}
+                  skin={companionSkin}
+                  showFace={companionFace}
+                  calm={globalCompanionMood === 'idle'}
+                />
+                <span className="font-semibold text-[15px] text-[var(--text)] truncate">
+                  CCA
+                </span>
+                {globalCompanionMood !== 'idle' && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[10.5px] font-medium shrink-0">
+                    {globalCompanionMood === 'thinking'
+                      ? '思考中'
+                      : globalCompanionMood === 'speaking'
+                        ? '回复中'
+                        : '运行中'}
+                  </span>
+                )}
+              </div>
+            ) : pageTitle ? (
+              <span className="font-semibold text-[16px] text-[var(--text)]">{pageTitle}</span>
+            ) : null}
           </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
-          {tab === 'chat' && !activePlugin && messages.length > 0 && (
-            <button type="button" className="cca-icon-btn" onClick={startNewChat} aria-label="新对话" title="新对话">
-              <Plus size={18} />
+        {/* Right Action */}
+        <div className="relative flex items-center justify-end min-w-[38px]">
+          {openPlugin ? (
+            <>
+              <button
+                type="button"
+                aria-label="插件操作"
+                className="cca-circle-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setPluginMenuOpen((v) => !v);
+                }}
+              >
+                <MoreHorizontal size={18} />
+              </button>
+              {pluginMenuMounted && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30 bg-transparent"
+                    aria-hidden="true"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPluginMenuOpen(false);
+                    }}
+                  />
+                  <div
+                    className="cca-card cca-popover p-1.5 min-w-[144px] flex flex-col absolute right-0 top-[44px] z-40"
+                    data-origin="top-right"
+                    data-state={pluginMenuActive ? 'open' : 'closed'}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                  <button
+                    type="button"
+                    className="flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-[var(--surface-elevated)] bg-transparent border-0 text-left text-[var(--text)] cca-card-press"
+                    onClick={() => {
+                      setPluginMenuOpen(false);
+                      setPluginReloadNonce((n) => n + 1);
+                      clawPluginsState.syncNow();
+                      showToast('已刷新');
+                    }}
+                  >
+                    <RefreshCw size={15} className="text-[var(--text-muted)]" />
+                    刷新插件
+                  </button>
+                  <button
+                    type="button"
+                    className="flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-[var(--surface-elevated)] bg-transparent border-0 text-left text-[var(--text)] cca-card-press"
+                    onClick={() => {
+                      setPluginMenuOpen(false);
+                      setOpenPluginId(null);
+                      navigateTab('home');
+                    }}
+                  >
+                    <MessageCircle size={15} className="text-[var(--text-muted)]" />
+                    回到对话
+                  </button>
+                  <button
+                    type="button"
+                    className="flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-[var(--surface-elevated)] bg-transparent border-0 text-left text-[var(--danger)] border-t border-[var(--border)] mt-1 pt-2.5 cca-card-press"
+                    onClick={() => {
+                      const id = openPlugin.id;
+                      setPluginMenuOpen(false);
+                      setOpenPluginId(null);
+                      clawPluginsState.remove(id);
+                    }}
+                  >
+                    <Trash2 size={15} />
+                    删除插件
+                  </button>
+                  </div>
+                </>
+              )}
+            </>
+          ) : tab === 'home' && messages.length > 0 ? (
+            <button
+              type="button"
+              aria-label="新对话"
+              className="cca-circle-btn"
+              onClick={() => handleClearMessages(null)}
+            >
+              <SquarePen size={16} />
             </button>
+          ) : activeTaskCount > 0 && tab !== 'tasks' && !showFloatingCompanion ? (
+            <button
+              type="button"
+              className="px-2.5 py-1.5 rounded-full bg-[var(--ok-soft)] text-[var(--ok)] border-0 text-[12px] font-semibold flex items-center gap-1.5 cca-pop-in cca-card-press"
+              onClick={() => {
+                navigateTab('tasks');
+                setTasksSub('vm');
+              }}
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--ok)] cca-live-dot" />
+              运行中
+            </button>
+          ) : (
+            <span className="w-[38px]" aria-hidden="true" />
           )}
-          <button
-            type="button"
-            className="cca-icon-btn"
-            onClick={() => updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })}
-            aria-label="切换主题"
-          >
-            {settings.theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
-          </button>
-          <button
-            type="button"
-            className="cca-icon-btn"
-            onClick={() => setModelPickerOpen(true)}
-            aria-label="模型与 Key"
-          >
-            <Cpu size={18} />
-          </button>
         </div>
       </header>
 
-      {/* Active phone-agent live pill */}
-      {phoneAgentStatus?.active && (
-        <div className="mx-3 mb-1.5 px-3 py-2 rounded-2xl bg-[var(--accent-soft)] border border-[var(--accent)] flex items-center justify-between gap-2 text-[12.5px] z-20">
-          <span className="text-[var(--accent)] font-medium truncate">
-            {phoneAgentStatus.statusText || '小脆橙正在代操作…'}
-          </span>
-          <button
-            type="button"
-            className="px-2.5 py-1 rounded-full bg-[var(--accent)] text-[var(--accent-ink)] text-[11.5px] font-medium border-0 shrink-0"
-            onClick={() => ccaBridge.stopPhoneAgent({ reason: '已手动停止' })}
+      <main className="cca-main" onClick={() => pluginMenuOpen && setPluginMenuOpen(false)}>
+        {openPlugin ? (
+          <div
+            key={`plugin-${openPlugin.id}`}
+            className="flex-1 min-h-0 flex flex-col cca-page-enter"
+            data-dir="fade"
           >
-            停止接管
-          </button>
-        </div>
-      )}
-
-      {/* Main Content */}
-      <main className="flex-1 overflow-y-auto px-3.5 pb-28 relative z-10">
-        {activePlugin ? (
-          <div className="h-full min-h-[70vh] rounded-2xl overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
             <PluginFrame
-              plugin={activePlugin}
+              key={`${openPlugin.id}:${pluginReloadNonce}`}
+              plugin={openPlugin}
               mode="page"
               theme={settings.theme}
               settings={settings}
               events={events}
-              installedPlugins={plugins}
+              installedPlugins={clawPluginsState.installed}
               reminders={reminders}
+              tasks={tasks}
               onToast={showToast}
               onRefreshInbox={refreshInbox}
-              onSendChat={(prompt) => {
-                setOpenPluginId(null);
-                setTab('chat');
-                void sendMessage(prompt);
-              }}
-              onRefreshReminders={refreshAllLocal}
+              onSendChat={handlePluginSendChat}
+              onNavigate={handlePluginNavigate}
+              onRefreshReminders={refreshReminders}
+              onRefreshTasks={refreshTasks}
+              subscribeHostEvents={subscribeHostPluginEvents}
             />
-          </div>
-        ) : tab === 'chat' ? (
-          messages.length === 0 ? (
-            <div className="flex flex-col items-center justify-center pt-10 pb-6 gap-5">
-              <CompanionOrb
-                size="hero"
-                skin={settings.orbSkin}
-                mood={mood}
-                showFace={settings.companionFace}
-                interactive
-                onPoke={() => {
-                  setMood('happy');
-                  showToast('咔嚓～小脆橙在线陪你呀！');
-                  setTimeout(() => setMood('idle'), 1500);
-                }}
-              />
-              <div className="text-center">
-                <h1 className="text-[22px] font-bold text-[var(--text)] m-0">你好，我是小脆橙</h1>
-                <p className="t-meta text-[13.5px] mt-1.5 max-w-[300px]">
-                  免部署纯手机 AI 助手 · 记住你的偏好、准时提醒带伞、直连 7 大生活 MCP、无障碍帮你点外卖打车
-                </p>
-              </div>
-
-              {!activeLlm && (
-                <div className="cca-card w-full p-4 flex flex-col gap-3 border border-[var(--accent)]/40">
-                  <div className="font-semibold text-[14.5px] text-[var(--text)]">10 秒开始使用</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {MODEL_PROVIDER_PRESETS.slice(0, 6).map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        className="px-2.5 py-1 rounded-full text-[12px] bg-[var(--accent-soft)] text-[var(--accent)] border-0 font-medium"
-                        onClick={() => {
-                          updateSettings({ activeProviderId: p.id, activeModelId: p.models[0]?.id || '' });
-                          setModelPickerOpen(true);
-                        }}
-                      >
-                        {p.shortName}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    className="cca-btn-primary w-full py-2.5 text-[14px]"
-                    onClick={() => setModelPickerOpen(true)}
-                  >
-                    选择模型并填写 API Key
-                  </button>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-2.5 w-full">
-                {[
-                  { t: '帮我点杯瑞幸', d: '热拿铁 · 结算页交给你' },
-                  { t: '打车去火车站', d: '滴滴/高德 · 呼叫前确认' },
-                  { t: '记住我不吃香菜', d: '自动写入本地长期记忆' },
-                  { t: '做个喝水打卡小工具', d: '秒级生成本地微插件' },
-                ].map((q) => (
-                  <button
-                    key={q.t}
-                    type="button"
-                    className="cca-card p-3 text-left border border-[var(--border)] bg-[var(--surface)] cca-card-press"
-                    onClick={() => void sendMessage(q.t)}
-                  >
-                    <div className="font-medium text-[13.5px] text-[var(--text)]">{q.t}</div>
-                    <div className="t-meta text-[11.5px] mt-0.5">{q.d}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-3 pt-2">
-              {messages.map((m) => (
-                <div
-                  key={m.id}
-                  className={`flex flex-col gap-1.5 ${m.role === 'user' ? 'items-end' : 'items-start'}`}
-                >
-                  {m.role === 'user' ? (
-                    <div className="max-w-[84%] px-3.5 py-2.5 rounded-2xl rounded-br-md bg-[var(--accent)] text-[var(--accent-ink)] text-[14.5px] leading-relaxed whitespace-pre-wrap break-words shadow-sm">
-                      {m.content}
-                    </div>
-                  ) : (
-                    <div className="max-w-[92%] w-full flex flex-col gap-2">
-                      {(m.thinking || (m.thinkingSteps && m.thinkingSteps.length > 0)) && (
-                        <ThinkingBlock
-                          thinking={m.thinking || ''}
-                          steps={m.thinkingSteps || []}
-                          streaming={Boolean(m.streaming)}
-                        />
-                      )}
-                      <div className="px-3.5 py-2.5 rounded-2xl rounded-bl-md bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] shadow-sm">
-                        <MarkdownContent content={m.content || (m.streaming ? '正在思考…' : '')} streaming={m.streaming} />
-                      </div>
-                      {m.actions && m.actions.length > 0 && (
-                        <div className="flex flex-col gap-1.5">
-                          {m.actions.map((act, idx) => {
-                            const desc = describeCcaAction(act);
-                            return (
-                              <div key={idx} className="cca-card p-3 flex items-center justify-between gap-3 border border-[var(--border)]">
-                                <div className="min-w-0">
-                                  <div className="font-medium text-[13.5px] text-[var(--text)] truncate">{desc.title}</div>
-                                  <div className="t-meta text-[12px] truncate">{desc.detail}</div>
-                                </div>
-                                <button
-                                  type="button"
-                                  className="cca-btn-primary py-1.5 px-3 text-[12px] shrink-0"
-                                  onClick={() => void handleActionClick(act)}
-                                >
-                                  {desc.buttonLabel}
-                                </button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ))}
-              <div ref={listEndRef} />
-            </div>
-          )
-        ) : tab === 'feed' ? (
-          <div className="flex flex-col gap-3 pt-1">
-            <div className="flex items-center justify-between">
-              <h2 className="t-heading m-0">动态与提醒</h2>
-              <button
-                type="button"
-                className="cca-btn-ghost py-1 px-2.5 text-[12px] flex items-center gap-1"
-                onClick={() => openProfileAt('proactive')}
-              >
-                <Bell size={13} /> 主动关怀设置
-              </button>
-            </div>
-            <SegmentedControl
-              value={feedSub}
-              onChange={setFeedSub}
-              options={[
-                { value: 'reminders', label: `提醒(${reminders.filter((r) => r.status === 'active').length})` },
-                { value: 'plans', label: `计划(${plans.filter((p) => p.status === 'active').length})` },
-                { value: 'pickups', label: `取件(${shipments.filter((s) => s.status !== 'signed').length})` },
-              ]}
-            />
-            {feedSub === 'reminders' && (
-              <div className="flex flex-col gap-2.5">
-                <form
-                  className="flex gap-1.5"
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (!quickRem.trim()) return;
-                    await createReminder(settings, {
-                      title: quickRem.trim(),
-                      dueAt: Date.now() + 3600_000,
-                      leadMinutes: [0],
-                      source: 'manual',
-                    });
-                    setQuickRem('');
-                    refreshAllLocal();
-                    showToast('已设 1 小时后本地闹钟提醒');
-                  }}
-                >
-                  <input className="cca-field flex-1 text-[13px]" placeholder="快速记一条 1 小时后提醒…" value={quickRem} onChange={(e) => setQuickRem(e.target.value)} />
-                  <button type="submit" className="cca-btn-primary px-3"><Plus size={16} /></button>
-                </form>
-                {reminders.length === 0 ? (
-                  <div className="cca-card p-5 text-center t-meta text-[13px]">暂无提醒，聊天时随时说「提醒我…」即可自动设本机闹钟</div>
-                ) : (
-                  <div className="cca-group divide-y divide-[var(--border)]">
-                    {reminders.map((r) => (
-                      <div key={r.id} className="px-3.5 py-3 flex items-center gap-2.5">
-                        <button
-                          type="button"
-                          className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${r.status === 'done' ? 'bg-[var(--ok)] border-[var(--ok)] text-white' : 'border-[var(--border-strong)] bg-transparent'}`}
-                          onClick={async () => { await completeReminder(settings, r.id); refreshAllLocal(); }}
-                        >
-                          {r.status === 'done' && <Check size={12} />}
-                        </button>
-                        <div className="min-w-0 flex-1">
-                          <div className={`text-[14px] ${r.status === 'done' ? 'line-through text-[var(--text-faint)]' : 'text-[var(--text)]'}`}>{r.title}</div>
-                          <div className="t-meta text-[11.5px]">{new Date(r.dueAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>
-                        </div>
-                        <button type="button" className="cca-icon-btn w-7 h-7 text-[var(--text-faint)]" onClick={async () => { await deleteReminder(settings, r.id); refreshAllLocal(); }}>
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-            {feedSub === 'plans' && (
-              <div className="flex flex-col gap-2.5">
-                <form
-                  className="flex gap-1.5"
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (!quickPlan.trim()) return;
-                    await createPlan(settings, { title: quickPlan.trim() });
-                    setQuickPlan('');
-                    refreshAllLocal();
-                  }}
-                >
-                  <input className="cca-field flex-1 text-[13px]" placeholder="添加一个近期计划…" value={quickPlan} onChange={(e) => setQuickPlan(e.target.value)} />
-                  <button type="submit" className="cca-btn-primary px-3"><Plus size={16} /></button>
-                </form>
-                {plans.length === 0 ? (
-                  <div className="cca-card p-5 text-center t-meta text-[13px]">暂无近期计划</div>
-                ) : (
-                  <div className="cca-group divide-y divide-[var(--border)]">
-                    {plans.map((p) => (
-                      <div key={p.id} className="px-3.5 py-3 flex items-center gap-2.5">
-                        <button
-                          type="button"
-                          className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${p.status === 'done' ? 'bg-[var(--ok)] border-[var(--ok)] text-white' : 'border-[var(--border-strong)] bg-transparent'}`}
-                          onClick={async () => { await togglePlan(settings, p.id); refreshAllLocal(); }}
-                        >
-                          {p.status === 'done' && <Check size={12} />}
-                        </button>
-                        <div className={`flex-1 text-[14px] ${p.status === 'done' ? 'line-through text-[var(--text-faint)]' : 'text-[var(--text)]'}`}>{p.title}</div>
-                        <button type="button" className="cca-icon-btn w-7 h-7 text-[var(--text-faint)]" onClick={async () => { await deletePlan(settings, p.id); refreshAllLocal(); }}>
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-            {feedSub === 'pickups' && (
-              shipments.length === 0 ? (
-                <div className="cca-card p-5 text-center t-meta text-[13px]">暂无待取件 / 快递。开启短信/通知权限后取件码会自动锁屏大字置顶～</div>
-              ) : (
-                <div className="cca-group divide-y divide-[var(--border)]">
-                  {shipments.map((s) => (
-                    <div key={s.id} className="px-3.5 py-3 flex items-center gap-2.5">
-                      <Package size={18} className="text-[var(--accent)] shrink-0" />
-                      <div className="min-w-0 flex-1">
-                        <div className="font-medium text-[14px] text-[var(--text)] truncate">
-                          {s.label || s.carrierName} {s.pickupCode ? `· ${s.pickupCode}` : ''}
-                        </div>
-                        <div className="t-meta text-[12px] truncate">{s.station || s.latestTrace}</div>
-                      </div>
-                      <button type="button" className="cca-icon-btn w-7 h-7 text-[var(--text-faint)]" onClick={async () => { await deleteShipment(settings, s.id); refreshAllLocal(); }}>
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )
-            )}
           </div>
         ) : (
-          <div className="flex flex-col gap-3 pt-1">
-            <div className="flex items-center justify-between">
-              <h2 className="t-heading m-0">本地微工具</h2>
-              <button
-                type="button"
-                className="cca-btn-primary py-1.5 px-3 text-[12px]"
-                onClick={() => {
-                  setTab('chat');
-                  void sendMessage('帮我做一个可爱的每日喝水打卡小工具');
+          <div
+            key={tab}
+            className="cca-page-enter flex-1 min-h-0 flex flex-col"
+            data-dir={tabDir}
+          >
+            {tab === 'home' && (
+              <HomeView
+                messages={messages}
+                draft={mainDraft}
+                onDraftChange={setMainDraft}
+                pendingAttachments={mainPendingAttachments}
+                onPendingAttachmentsChange={setMainPendingAttachments}
+                taskMode={mainTaskMode}
+                onTaskModeChange={setMainTaskMode}
+                isStreaming={isMainStreaming}
+                runningTasksCount={activeTaskCount}
+                menuOpen={composerMenuOpen}
+                onMenuOpenChange={setComposerMenuOpen}
+                onPreviewImage={(url, alt) => setLightboxImage({ url, alt })}
+                onSendMessage={(text, opts) => sendMessage(text, { ...opts, sideChatId: null })}
+                onCreateMission={handleCreateMission}
+                onAbortStream={() => handleAbortStream(null)}
+                onClearMessages={() => handleClearMessages(null)}
+                onMarkActionExecuted={(msgId, actionKey) =>
+                  handleMarkActionExecuted(null, msgId, actionKey)
+                }
+                events={events}
+                calendarEvents={calendarEvents}
+                pendingShare={pendingShare}
+                onDismissShare={() => setPendingShare(null)}
+                onJumpTab={(target, sec) => {
+                  if (target === 'tasks' && (sec === 'list' || sec === 'vm')) setTasksSub(sec);
+                  navigateTab(target);
                 }}
-              >
-                让 AI 做一个
-              </button>
-            </div>
-            {plugins.length === 0 ? (
-              <div className="cca-card p-6 text-center flex flex-col items-center gap-2">
-                <Blocks size={30} className="text-[var(--accent)] opacity-80" />
-                <div className="font-medium text-[14.5px] text-[var(--text)]">还没有微工具</div>
-                <div className="t-meta text-[12.5px]">在对话里说「帮我做个喝水打卡/倒数日/记账器」，小脆橙会直接生成并运行在本地安全沙箱里！</div>
-              </div>
-            ) : (
-              <div className="cca-group divide-y divide-[var(--border)]">
-                {plugins.map((pl) => (
-                  <div key={pl.id} className="px-3.5 py-3 flex items-center gap-3">
-                    <span className="w-10 h-10 rounded-xl bg-[var(--accent-soft)] flex items-center justify-center text-[20px] shrink-0">
-                      {pl.icon || '🍊'}
-                    </span>
-                    <button
-                      type="button"
-                      className="flex-1 min-w-0 bg-transparent border-0 p-0 text-left"
-                      onClick={() => setOpenPluginId(pl.id)}
-                    >
-                      <div className="font-medium text-[14.5px] text-[var(--text)] truncate">{pl.name}</div>
-                      <div className="t-meta text-[12px] truncate">{pl.description}</div>
-                    </button>
-                    <button
-                      type="button"
-                      className="cca-icon-btn w-8 h-8 text-[var(--text-faint)]"
-                      onClick={async () => {
-                        await deleteRemotePlugin(settings, pl.id);
-                        refreshAllLocal();
-                        showToast(`已删除「${pl.name}」`);
-                      }}
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                    <ChevronRight size={16} className="text-[var(--text-faint)] shrink-0" />
-                  </div>
-                ))}
-              </div>
+                pendingApprovalsCount={totalPendingApprovals}
+                settings={settings}
+                activeModelLabel={activeModelLabel}
+                onOpenModelPicker={openModelPicker}
+                onOpenLinkInVm={handleOpenLinkInVm}
+                neteaseEnabled={cloudConnectors.find((c) => c.id === 'netease-music')?.access !== 'off'}
+                onOpenNotificationSettings={() => ccaBridge.openNotificationListenerSettings()}
+                onToast={showToast}
+              />
+            )}
+
+            {tab === 'feed' && (
+              <FeedView
+                briefing={briefing}
+                briefingRunning={briefingRunning}
+                onRunBriefing={handleRunBriefing}
+                events={events}
+                calendarEvents={calendarEvents}
+                reminders={reminders}
+                onCompleteReminder={async (id, isRecurring) => {
+                  try {
+                    const res = await completeReminder(settingsRef.current, id, true);
+                    if (res.advanced && res.item) {
+                      const nextItem = res.item;
+                      setReminders((prev) => prev.map((r) => (r.id === id ? nextItem : r)));
+                      showToast('本次已完成，已排到下一次');
+                    } else {
+                      setReminders((prev) => prev.map((r) => (r.id === id ? { ...r, status: 'done' } : r)));
+                      showToast(isRecurring ? '已完成本次提醒' : '好啦，划掉这件事');
+                    }
+                  } catch {
+                    setReminders((prev) => prev.map((r) => (r.id === id ? { ...r, status: 'done' } : r)));
+                    showToast('好啦，划掉这件事');
+                  }
+                }}
+                onDeleteReminder={async (id) => {
+                  setReminders((prev) => prev.filter((r) => r.id !== id));
+                  await deleteReminder(settingsRef.current, id).catch(() => {});
+                  showToast('已删除提醒');
+                }}
+                plans={plans}
+                onAddPlan={async (payload) => {
+                  const title = payload.title.trim();
+                  if (!title) return;
+                  try {
+                    await createPlan(settingsRef.current, { ...payload, title, source: 'manual' });
+                    await refreshPlans();
+                    showToast(`已加入计划：「${title}」`);
+                  } catch {
+                    const nowTs = Date.now();
+                    setPlans((prev) => [
+                      {
+                        id: `plan-local-${nowTs}-${Math.random().toString(36).slice(2, 6)}`,
+                        title,
+                        timeframe: payload.timeframe,
+                        note: payload.note,
+                        priority: 'normal',
+                        status: 'active',
+                        source: 'manual',
+                        createdAt: nowTs,
+                        updatedAt: nowTs,
+                      },
+                      ...prev,
+                    ]);
+                    showToast(`已加入计划：「${title}」`);
+                  }
+                }}
+                onTogglePlan={async (id, nextStatus) => {
+                  const nowTs = Date.now();
+                  setPlans((prev) =>
+                    prev.map((p) =>
+                      p.id === id
+                        ? {
+                            ...p,
+                            status: nextStatus,
+                            updatedAt: nowTs,
+                            ...(nextStatus === 'done' ? { completedAt: nowTs } : { completedAt: undefined }),
+                          }
+                        : p
+                    )
+                  );
+                  await togglePlan(settingsRef.current, id, nextStatus).catch(() => {});
+                  showToast(nextStatus === 'done' ? '计划已完成，干得漂亮' : '已放回近期计划');
+                }}
+                onDeletePlan={async (id) => {
+                  setPlans((prev) => prev.filter((p) => p.id !== id));
+                  await deletePlan(settingsRef.current, id).catch(() => {});
+                  showToast('已删除计划');
+                }}
+                builtinPlugins={builtinPlugins}
+                collectedPickups={collectedPickups}
+                shipments={shipments}
+                onRefreshShipments={async () => {
+                  try {
+                    await refreshShipments(settingsRef.current);
+                    await loadShipments();
+                  } catch {}
+                }}
+                onAddShipment={async (payload) => {
+                  try {
+                    const res = await addShipment(settingsRef.current, { ...payload, source: 'manual' });
+                    if (res.item?.id || res.item?.trackingNo) {
+                      setCollectedPickups((prev) =>
+                        prev.filter((x) => x !== res.item.id && x !== res.item.trackingNo)
+                      );
+                    }
+                    await loadShipments();
+                    showToast(
+                      res.item?.pickupCode
+                        ? `已添加取件码 ${res.item.pickupCode}`
+                        : res.item?.latestTrace
+                          ? `已添加：${res.item.statusLabel}`
+                          : `已添加 ${res.item?.label || res.item?.trackingNo}`
+                    );
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : '添加失败');
+                  }
+                }}
+                onMarkPickupCollected={(id, code) => {
+                  setCollectedPickups((prev) => [...prev, id]);
+                  markPickupCollectedHub(settingsRef.current, {
+                    eventId: id,
+                    code,
+                    trackingNo: code,
+                  })
+                    .then(() => {
+                      loadShipments();
+                      refreshReminders();
+                      refreshProactiveConfig();
+                    })
+                    .catch(() => {});
+                  showToast('已标记取件，不再重复催啦');
+                }}
+                tasks={tasks}
+                onSendPrompt={(prompt) => {
+                  setActiveSideChatId(null);
+                  sendMessage(prompt, { sideChatId: null });
+                }}
+                onJumpTab={(target, sec) => {
+                  if (target === 'tasks' && (sec === 'list' || sec === 'vm')) setTasksSub(sec);
+                  if (target === 'feed' && (sec === 'inbox' || sec === 'notify')) {
+                    setLinkSection(sec);
+                    setProfileView('connectors');
+                    setProfileOpen(true);
+                    return;
+                  }
+                  navigateTab(target);
+                }}
+                onRefreshInbox={refreshInbox}
+                onToast={showToast}
+              />
+            )}
+
+            {tab === 'tasks' && (
+              <TasksView
+                subTab={tasksSub}
+                onSubTabChange={setTasksSub}
+                tasks={tasks}
+                onRefreshTasks={refreshTasks}
+                onCreateMission={handleCreateMission}
+                onHandoverToChat={(msg) => {
+                  setActiveSideChatId(null);
+                  sendMessage(msg, { sideChatId: null });
+                }}
+                settings={settings}
+                onToast={showToast}
+              />
+            )}
+
+            {tab === 'approvals' && (
+              <ApprovalsView
+                pending={pendingApprovals}
+                history={approvalHistory}
+                pendingPlugins={pendingPluginList}
+                onRefresh={() => {
+                  refreshApprovals();
+                  clawPluginsState.syncNow();
+                }}
+                onApprovePlugin={clawPluginsState.approve}
+                onRejectPlugin={clawPluginsState.reject}
+                settings={settings}
+                onToast={showToast}
+              />
             )}
           </div>
         )}
       </main>
 
-      {/* Composer (chat tab only) */}
-      {tab === 'chat' && !openPluginId && (
-        <div className="fixed left-1/2 -translate-x-1/2 w-full max-w-[560px] px-3 z-20" style={{ bottom: 'calc(var(--dock-bottom) + var(--dock-height) + 8px)' }}>
-          {attachments.length > 0 && (
-            <div className="flex gap-1.5 mb-1.5 overflow-x-auto">
-              {attachments.map((a) => (
-                <span key={a.id} className="px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--border)] text-[11.5px] flex items-center gap-1">
-                  {a.name}
-                </span>
-              ))}
-            </div>
-          )}
-          <form
-            className="flex items-center gap-1.5 p-1.5 pl-2 rounded-[24px] bg-[var(--surface)] border border-[var(--border-strong)] shadow-md"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void sendMessage(input);
-            }}
-          >
-            <button
-              type="button"
-              className="cca-icon-btn w-9 h-9 shrink-0"
-              aria-label="附加图片"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <ImagePlus size={18} />
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={async (e) => {
-                const file = e.target.files?.[0];
-                e.target.value = '';
-                if (!file) return;
-                const up = await uploadAttachment(settings, file);
-                setAttachments((prev) => [...prev, up]);
+      {/* dsh-Go style collapsible floating companion pill when active off Home */}
+      <FloatingCompanion
+        visible={showFloatingCompanion}
+        mood={floatingCompanionMood}
+        skin={companionSkin}
+        showFace={companionFace}
+        label={floatingCompanionLabel}
+        onPress={() => {
+          if (isMainStreaming) {
+            setActiveSideChatId(null);
+            navigateTab('home');
+          } else if (streamingSideChatIds.length > 0) {
+            setActiveSideChatId(streamingSideChatIds[0]);
+          } else {
+            navigateTab('tasks');
+            setTasksSub('vm');
+          }
+        }}
+      />
+
+      {/* Floating Pure-Icon 4-Tab Pill Dock (hidden inside full-screen plugins) */}
+      {!openPlugin && (
+        <div className="cca-dock-wrap">
+          <nav className="cca-dock" role="tablist" aria-label="主导航">
+            <span
+              className="cca-dock-indicator"
+              aria-hidden="true"
+              style={{
+                transform: `translate3d(${Math.max(0, TAB_ORDER.indexOf(tab)) * 100}%, 0, 0)`,
               }}
             />
-            <input
-              className="flex-1 bg-transparent border-0 outline-none text-[14.5px] text-[var(--text)] placeholder:text-[var(--text-faint)] py-1.5 min-w-0"
-              placeholder="和脆橙聊聊、点外卖、记提醒…"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-            />
-            {streaming ? (
-              <button
-                type="button"
-                className="w-9 h-9 rounded-full bg-[var(--danger)] text-white border-0 flex items-center justify-center shrink-0"
-                onClick={() => { abortRef.current?.(); abortRef.current = null; setStreaming(false); setMood('idle'); }}
-                aria-label="停止"
-              >
-                <Square size={14} fill="currentColor" />
-              </button>
-            ) : (
-              <button
-                type="submit"
-                className="w-9 h-9 rounded-full bg-[var(--accent)] text-[var(--accent-ink)] border-0 flex items-center justify-center shrink-0 disabled:opacity-45"
-                disabled={!input.trim() && attachments.length === 0}
-                aria-label="发送"
-              >
-                <Send size={16} />
-              </button>
-            )}
-          </form>
+            <button
+              type="button"
+              role="tab"
+              aria-label="主聊天"
+              aria-selected={tab === 'home'}
+              className="cca-dock-tab"
+              onClick={() => {
+                setActiveSideChatId(null);
+                navigateTab('home');
+              }}
+            >
+              <MessageCircle size={20} strokeWidth={1.9} />
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-label="动态"
+              aria-selected={tab === 'feed'}
+              className="cca-dock-tab"
+              onClick={() => navigateTab('feed')}
+            >
+              <Newspaper size={20} strokeWidth={1.9} />
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-label="目标"
+              aria-selected={tab === 'tasks'}
+              className="cca-dock-tab"
+              onClick={() => navigateTab('tasks')}
+            >
+              <SquareCheck size={20} strokeWidth={1.9} />
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-label="审批"
+              aria-selected={tab === 'approvals'}
+              className="cca-dock-tab"
+              onClick={() => navigateTab('approvals')}
+            >
+              <LayoutGrid size={20} strokeWidth={1.9} />
+              {totalPendingApprovals > 0 && <span className="cca-tab-dot" aria-label="待审批" />}
+            </button>
+          </nav>
         </div>
       )}
 
-      {/* Floating Bottom Dock */}
-      {!openPluginId && (
-        <nav
-          className="fixed left-1/2 -translate-x-1/2 w-[calc(100%-24px)] max-w-[536px] rounded-[26px] bg-[var(--glass-dock)] border border-[var(--border)] shadow-lg backdrop-blur-md grid grid-cols-4 px-2 py-1.5 z-20"
-          style={{ bottom: 'var(--dock-bottom)', height: 'var(--dock-height)' }}
-        >
-          {[
-            { id: 'chat', label: '对话', Icon: MessageCircle },
-            { id: 'feed', label: '动态', Icon: Bell },
-            { id: 'plugins', label: '微工具', Icon: Blocks },
-            { id: 'profile', label: '我', Icon: User },
-          ].map(({ id, label, Icon }) => {
-            const active = id === 'profile' ? profileOpen : tab === id && !profileOpen;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => {
-                  if (id === 'profile') {
-                    openProfileAt('root');
-                  } else {
-                    setProfileOpen(false);
-                    setTab(id as MainTab);
-                  }
-                }}
-                className={`bg-transparent border-0 flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                  active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
-                }`}
-              >
-                <Icon size={19} strokeWidth={active ? 2.4 : 1.9} />
-                <span>{label}</span>
-              </button>
-            );
-          })}
-        </nav>
-      )}
+      <SideChatWindow
+        sideChat={activeSideChat}
+        isStreaming={isActiveSideChatStreaming}
+        canEscapeClose={!sidebarOpen && !modelPickerOpen && !profileOpen && !lightboxImage}
+        events={events}
+        calendarEvents={calendarEvents}
+        settings={settings}
+        activeModelLabel={activeModelLabel}
+        onClose={() => setActiveSideChatId(null)}
+        onOpenDrawer={() => setSidebarOpen(true)}
+        onNewSideChat={handleNewSideChat}
+        onDeleteSideChat={handleDeleteSideChat}
+        onClearMessages={(id) => handleClearMessages(id)}
+        onSendMessage={(sideId, text, opts) =>
+          sendMessage(text, { ...opts, sideChatId: sideId })
+        }
+        onAbortStream={(sideId) => handleAbortStream(sideId)}
+        onMarkActionExecuted={(sideId, msgId, actionKey) =>
+          handleMarkActionExecuted(sideId, msgId, actionKey)
+        }
+        onPreviewImage={(url, alt) => setLightboxImage({ url, alt })}
+        onOpenModelPicker={openModelPicker}
+        onOpenLinkInVm={handleOpenLinkInVm}
+        onToast={showToast}
+      />
 
-      {/* Sensitive MCP Tool Confirmation Dialog */}
-      {pendingConfirm && (
-        <div className="fixed inset-0 bg-black/45 flex items-center justify-center p-5 z-50">
-          <div className="cca-card w-full max-w-[360px] p-4 flex flex-col gap-3">
-            <div className="flex items-center gap-2 font-semibold text-[var(--text)]">
-              <ShieldAlert size={18} className="text-[var(--amber)]" />
-              <span>确认执行敏感操作？</span>
-            </div>
-            <div className="text-[13px] text-[var(--text-muted)]">{pendingConfirm.reason}</div>
-            <pre className="m-0 p-2.5 rounded-xl bg-[var(--surface-elevated)] text-[11.5px] overflow-x-auto max-h-[160px]">
-              {`${pendingConfirm.serverName} · ${pendingConfirm.toolName}\n${JSON.stringify(pendingConfirm.args, null, 2)}`}
-            </pre>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                className="cca-btn-ghost flex-1 py-2"
-                onClick={() => { pendingConfirm.resolve(false); setPendingConfirm(null); }}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="cca-btn-primary flex-1 py-2"
-                onClick={() => { pendingConfirm.resolve(true); setPendingConfirm(null); }}
-              >
-                确认执行
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Toast */}
-      {toast && (
-        <div className="fixed top-[calc(64px+var(--safe-top))] left-1/2 -translate-x-1/2 max-w-[90%] px-4 py-2 rounded-full bg-[var(--ink-primary)] text-[var(--bg)] text-[12.5px] font-medium shadow-lg z-50 pointer-events-none">
-          {toast}
-        </div>
-      )}
+      <SidebarDrawer
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        tab={tab}
+        activeSideChatId={activeSideChatId}
+        openPluginId={openPlugin?.id || null}
+        activeModelLabel={activeModelLabel}
+        pendingApprovalsCount={totalPendingApprovals}
+        hasUpdate={hasUpdate}
+        clawPlugins={clawPluginsState.installed}
+        syncingPlugins={clawPluginsState.syncing}
+        sideChats={sideChats}
+        streamingSideChatIds={streamingSideChatIds}
+        onSelectTab={(nextTab) => {
+          setOpenPluginId(null);
+          setActiveSideChatId(null);
+          navigateTab(nextTab);
+        }}
+        onOpenModelPicker={openModelPicker}
+        onOpenConnectors={() => {
+          setProfileView('connectors');
+          setProfileOpen(true);
+        }}
+        onOpenSettings={() => {
+          checkForUpdate(false);
+          setProfileView('root');
+          setProfileOpen(true);
+        }}
+        onSyncPlugins={clawPluginsState.syncNow}
+        onOpenPlugin={handleOpenPlugin}
+        onNewSideChat={handleNewSideChat}
+        onSelectSideChat={(id) => {
+          setOpenPluginId(null);
+          setActiveSideChatId(id);
+        }}
+        onDeleteSideChat={handleDeleteSideChat}
+      />
 
       <ProfileSheet
         open={profileOpen}
@@ -1116,23 +2843,46 @@ export const App: React.FC = () => {
         proactiveConfig={proactiveConfig}
         proactiveStatus={proactiveStatus}
         onSaveProactiveConfig={async (patch) => {
-          const res = await saveProactiveConfig(settingsRef.current, patch);
-          setProactiveConfig(res.config);
-          showToast('已更新本机定时提醒');
+          setProactiveConfig((prev) => ({ ...prev, ...patch }));
+          try {
+            const res = await saveProactiveConfig(settingsRef.current, patch);
+            if (res.config) setProactiveConfig((prev) => ({ ...prev, ...res.config }));
+            refreshProactiveConfig();
+          } catch {
+            showToast('保存主动提醒设置失败');
+          }
         }}
         onTriggerProactiveScene={async (scene: ProactiveSceneId) => {
-          const res = await triggerProactiveScene(settingsRef.current, scene);
-          showToast(res.message || (res.triggered ? '已发送通知' : '当前无需提醒'));
+          try {
+            const res = await triggerProactiveScene(settingsRef.current, scene);
+            showToast(res.message || (res.triggered ? '已发送提醒' : '当前无需提醒'));
+            if (res.triggered) {
+              pollInbox();
+            }
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : '触发失败');
+          }
         }}
-        briefingConfig={{ enabled: false, morningTime: '08:00', eveningTime: '21:00', includeTasks: true, includeEvents: true, includeMemory: true }}
-        onSaveBriefingConfig={() => {}}
-        briefingRunning={false}
-        onRunBriefing={() => {}}
+        briefingConfig={briefingConfig}
+        onSaveBriefingConfig={async (patch) => {
+          setBriefingConfig((prev) => ({ ...prev, ...patch }));
+          await saveBriefingConfig(settingsRef.current, patch).catch(() => {});
+        }}
+        briefingRunning={briefingRunning}
+        onRunBriefing={handleRunBriefing}
         cloudConnectors={cloudConnectors}
+        onRefreshConnectors={refreshConnectors}
         onSaveCloudConnectors={async (items) => {
           setCloudConnectors(items);
-          await saveConnectors(settingsRef.current, items);
-          showToast('已保存本地配置');
+          try {
+            const res = await saveConnectors(settingsRef.current, items);
+            if (Array.isArray(res?.items) && res.items.length > 0) {
+              setCloudConnectors(mergeCloudConnectors(res.items, DEFAULT_CLOUD_CONNECTORS));
+            }
+            showToast('已保存');
+          } catch {
+            showToast('已保存在本地，连接 Hub 后将同步');
+          }
         }}
         linkSection={linkSection}
         onLinkSectionChange={setLinkSection}
@@ -1140,23 +2890,31 @@ export const App: React.FC = () => {
         onRefreshPermissions={refreshPermissions}
         events={events}
         onRefreshInbox={refreshInbox}
-        onClearInbox={async () => { await ccaBridge.clearCapturedEvents(); setEvents([]); }}
+        onClearInbox={async () => {
+          await ccaBridge.clearCapturedEvents();
+          setEvents([]);
+          showToast('已清空');
+        }}
         actionLogs={actionLogs}
         shareHistory={shareHistory}
         onClearShareHistory={() => setShareHistory([])}
         calendarEvents={calendarEvents}
         onRefreshCalendar={refreshCalendar}
-        onRefreshShipments={refreshAllLocal}
-        onSendPrompt={(t) => { setProfileOpen(false); setTab('chat'); void sendMessage(t); }}
+        onRefreshShipments={loadShipments}
+        onSendPrompt={sendMessage}
+        models={models}
         activeModelLabel={activeModelLabel}
-        onOpenModelPicker={() => { setProfileOpen(false); setModelPickerOpen(true); }}
+        onOpenModelPicker={() => {
+          setProfileOpen(false);
+          openModelPicker();
+        }}
         appInfo={appInfo}
         remoteUpdate={remoteUpdate}
-        hasUpdate={isRemoteNewer(appInfo, remoteUpdate)}
+        hasUpdate={hasUpdate}
         updateChecking={updateChecking}
         updateProgress={updateProgress}
-        onCheckUpdate={() => void checkForUpdate(true)}
-        onInstallUpdate={() => void handleInstallUpdate()}
+        onCheckUpdate={() => checkForUpdate(true)}
+        onInstallUpdate={handleInstallUpdate}
         onClose={() => setProfileOpen(false)}
         onToast={showToast}
       />
@@ -1168,8 +2926,101 @@ export const App: React.FC = () => {
         onClose={() => setModelPickerOpen(false)}
         onToast={showToast}
       />
+
+      {pendingMcpConfirm && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center px-5"
+          style={{ background: 'rgba(15, 23, 42, 0.42)', backdropFilter: 'blur(4px)' }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="敏感工具操作确认"
+        >
+          <div className="cca-card w-full max-w-[360px] p-5 flex flex-col gap-3 shadow-2xl">
+            <div className="t-heading text-[16px]">确认调用 {pendingMcpConfirm.serverName}</div>
+            <div className="text-[13px] text-[var(--text-muted)] leading-relaxed">
+              <div>工具：<strong>{pendingMcpConfirm.toolName}</strong></div>
+              {pendingMcpConfirm.reason && <div className="mt-1">{pendingMcpConfirm.reason}</div>}
+            </div>
+            <pre className="text-[11px] bg-[var(--surface-elevated)] text-[var(--text-muted)] rounded-xl p-2.5 overflow-x-auto max-h-[140px] m-0">
+              {JSON.stringify(pendingMcpConfirm.args, null, 2)}
+            </pre>
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                className="cca-btn-ghost flex-1 py-2.5"
+                onClick={() => {
+                  const p = pendingMcpConfirm;
+                  setPendingMcpConfirm(null);
+                  p.resolve(false);
+                }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="cca-btn-primary flex-1 py-2.5"
+                onClick={() => {
+                  const p = pendingMcpConfirm;
+                  setPendingMcpConfirm(null);
+                  p.resolve(true);
+                }}
+              >
+                允许执行
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {lightboxImage && (
+        <div
+          className="cca-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label="图片预览"
+          onClick={() => setLightboxImage(null)}
+        >
+          <button
+            type="button"
+            aria-label="关闭预览"
+            className="w-10 h-10 rounded-full bg-white/15 border-0 text-white flex items-center justify-center fixed top-5 right-5 z-[96]"
+            onClick={(e) => {
+              e.stopPropagation();
+              setLightboxImage(null);
+            }}
+          >
+            <X size={20} />
+          </button>
+          <img
+            src={lightboxImage.url}
+            alt={lightboxImage.alt || '预览图片'}
+            className="max-w-full max-h-[86dvh] rounded-2xl object-contain shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
+
+      {toastMounted && renderedToast && (
+        <div
+          className="cca-toast"
+          role="status"
+          aria-live="polite"
+          data-state={toastActive ? 'open' : 'closed'}
+        >
+          <span>{renderedToast.text}</span>
+          {renderedToast.actionLabel && renderedToast.onAction && (
+            <button
+              type="button"
+              className="cca-toast-action"
+              onClick={renderedToast.onAction}
+            >
+              {renderedToast.actionLabel}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
-};
+}
 
 export default App;

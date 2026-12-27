@@ -7,37 +7,23 @@ import {
   Cpu,
   Download,
   Link2,
-  Pin,
   Plus,
+  RefreshCw,
   Save,
+  Server,
   Smartphone,
-  Trash2,
-  Upload,
   X,
 } from 'lucide-react';
-import { CONNECTOR_CATEGORY_META, CONNECTOR_CATEGORY_ORDER } from '../data/defaults';
-import { getProviderPreset, MODEL_PROVIDER_PRESETS } from '../data/providers';
-import {
-  exportMemoryBackup,
-  forgetMemoryFact,
-  importMemoryBackup,
-  loadMemoryStore,
-  MEMORY_CATEGORY_LABELS,
-  saveMemoryStore,
-  togglePinMemoryFact,
-  upsertMemoryFact,
-} from '../services/memoryEngine';
 import type {
   BriefingConfig,
   CalendarEventItem,
   CapturedEvent,
-  CcaAppInfo,
   CCAModelOption,
-  CcaSettings,
   CloudConnectorItem,
   LinkSectionId,
-  LocalMemoryStore,
-  MemoryCategory,
+  MemoryFiles,
+  CcaAppInfo,
+  CcaSettings,
   NotificationActionLog,
   PermissionsStatus,
   PhoneAgentProtocol,
@@ -48,9 +34,11 @@ import type {
   SharedItem,
   UpdateProgressEvent,
 } from '../types/cca';
-import { AndroidLinkView } from './AndroidLinkView';
-import { BottomSheet } from './BottomSheet';
-import { CompanionOrb, ORB_SKINS } from './CompanionOrb';
+import { fetchMemory, saveMemoryFile } from '../services/hub';
+import { exportMemoryBackup, importMemoryBackup, loadMemoryStore, saveMemoryStore } from '../services/memoryEngine';
+import { checkForAppUpdate } from '../services/updater';
+import { MODEL_PROVIDER_PRESETS } from '../data/providers';
+import { CONNECTOR_CATEGORY_META, CONNECTOR_CATEGORY_ORDER } from '../data/defaults';
 import {
   ConnectorConfigPanel,
   getConnectorStatusBadge,
@@ -58,9 +46,12 @@ import {
   isMcpConnector,
 } from './ConnectorConfigPanel';
 import { ProactiveSettingsView } from './ProactiveSettingsView';
+import { AndroidLinkView } from './AndroidLinkView';
+import { BottomSheet } from './BottomSheet';
+import { CompanionOrb, ORB_SKINS } from './CompanionOrb';
 import { SegmentedControl } from './SegmentedControl';
 
-export type ProfileView = 'root' | 'memory' | 'proactive' | 'connectors' | 'phoneAgent' | 'update';
+type ProfileView = 'root' | 'memory' | 'proactive' | 'connectors' | 'gateway' | 'phoneAgent';
 
 interface ProfileSheetProps {
   open: boolean;
@@ -112,38 +103,55 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
   const [view, setView] = useState<ProfileView>(props.initialView || 'root');
   const [viewDir, setViewDir] = useState<'forward' | 'backward' | 'fade'>('fade');
   const bodyRef = useRef<HTMLDivElement>(null);
-  const importInputRef = useRef<HTMLInputElement>(null);
 
   const navigateView = (next: ProfileView) => {
     if (next === view) return;
-    setViewDir(view === 'root' ? 'forward' : next === 'root' ? 'backward' : 'fade');
+    if (view === 'root' && next !== 'root') {
+      setViewDir('forward');
+    } else if (next === 'root' && view !== 'root') {
+      setViewDir('backward');
+    } else {
+      setViewDir('fade');
+    }
     setView(next);
     props.onViewChange?.(next);
   };
 
-  // Local long-term memory state
-  const [memTab, setMemTab] = useState<'facts' | 'profile' | 'episodes' | 'soul'>('facts');
-  const [memory, setMemory] = useState<LocalMemoryStore>(() => loadMemoryStore());
-  const [newFact, setNewFact] = useState('');
-  const [newFactCat, setNewFactCat] = useState<MemoryCategory>('preference');
+  useEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [view]);
+
+  // Memory state
+  const [memTab, setMemTab] = useState<'user' | 'memory' | 'soul'>('user');
+  const [files, setFiles] = useState<MemoryFiles>({ user: '', memory: '', soul: '', identity: '' });
+  const [memLoading, setMemLoading] = useState(false);
+  const [memSaving, setMemSaving] = useState(false);
+  const [dirPrefix, setDirPrefix] = useState<'Prefer' | 'Always' | 'Never'>('Prefer');
+  const [dirText, setDirText] = useState('');
+
+  // Update source state (replaces legacy gateway view)
+  const [updateUrl, setUpdateUrl] = useState(settings.updateUrl || '');
+  const [updateToken, setUpdateToken] = useState(settings.updateToken || '');
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    ok: boolean;
+    msg: string;
+  } | null>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
 
   // Phone-agent advanced model state
   const [paEnabled, setPaEnabled] = useState(Boolean(settings.phoneAgentAdvancedEnabled));
-  const [paSource, setPaSource] = useState<'preset' | 'custom'>(() =>
-    settings.phoneAgentApiBaseUrl && settings.phoneAgentCustomModel ? 'custom' : 'preset'
+  const [paSource, setPaSource] = useState<'gateway' | 'custom'>(() =>
+    settings.phoneAgentApiBaseUrl && settings.phoneAgentCustomModel ? 'custom' : 'gateway'
   );
-  const [paProviderId, setPaProviderId] = useState(settings.phoneAgentProviderId || 'zhipu');
-  const [paModelId, setPaModelId] = useState(settings.phoneAgentModelRef || 'autoglm-phone');
-  const [paBaseUrl, setPaBaseUrl] = useState(settings.phoneAgentApiBaseUrl || '');
+  const [paProviderId, setPaProviderId] = useState(settings.phoneAgentProviderId || '');
+  const [paModelRef, setPaModelRef] = useState(settings.phoneAgentModelRef || '');
+  const [paApiBaseUrl, setPaApiBaseUrl] = useState(settings.phoneAgentApiBaseUrl || '');
   const [paApiKey, setPaApiKey] = useState(settings.phoneAgentApiKey || '');
   const [paCustomModel, setPaCustomModel] = useState(settings.phoneAgentCustomModel || '');
   const [paProtocol, setPaProtocol] = useState<PhoneAgentProtocol>(settings.phoneAgentProtocol || 'auto');
 
-  // Update source state
-  const [updUrl, setUpdUrl] = useState(settings.updateUrl || '');
-  const [updToken, setUpdToken] = useState(settings.updateToken || '');
-
-  // Connectors state
+  // Single-open accordion state for connector configuration panels
   const [expandedConnId, setExpandedConnId] = useState<string | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>('全部');
 
@@ -151,37 +159,48 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
     if (!open) return;
     setView(props.initialView || 'root');
     setViewDir('fade');
-    setMemory(loadMemoryStore());
+    setUpdateUrl(settings.updateUrl || '');
+    setUpdateToken(settings.updateToken || '');
     setPaEnabled(Boolean(settings.phoneAgentAdvancedEnabled));
-    setPaSource(settings.phoneAgentApiBaseUrl && settings.phoneAgentCustomModel ? 'custom' : 'preset');
-    setPaProviderId(settings.phoneAgentProviderId || 'zhipu');
-    setPaModelId(settings.phoneAgentModelRef || 'autoglm-phone');
-    setPaBaseUrl(settings.phoneAgentApiBaseUrl || '');
+    setPaSource(settings.phoneAgentApiBaseUrl && settings.phoneAgentCustomModel ? 'custom' : 'gateway');
+    setPaProviderId(settings.phoneAgentProviderId || '');
+    setPaModelRef(settings.phoneAgentModelRef || '');
+    setPaApiBaseUrl(settings.phoneAgentApiBaseUrl || '');
     setPaApiKey(settings.phoneAgentApiKey || '');
     setPaCustomModel(settings.phoneAgentCustomModel || '');
     setPaProtocol(settings.phoneAgentProtocol || 'auto');
-    setUpdUrl(settings.updateUrl || '');
-    setUpdToken(settings.updateToken || '');
+    setTestResult(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, props.initialView]);
 
   useEffect(() => {
-    if (bodyRef.current) bodyRef.current.scrollTop = 0;
-  }, [view]);
+    if (!open || view !== 'memory') return;
+    setMemLoading(true);
+    fetchMemory(settings)
+      .then((res) => setFiles(res.files))
+      .catch(() => onToast('读取失败'))
+      .finally(() => setMemLoading(false));
+  }, [open, view, settings, onToast]);
 
-  const commitMemory = (next: LocalMemoryStore, toast?: string) => {
-    const saved = saveMemoryStore(next);
-    setMemory(saved);
-    if (toast) onToast(toast);
+  const handleSaveMemory = async (key: keyof MemoryFiles, content?: string) => {
+    setMemSaving(true);
+    try {
+      await saveMemoryFile(settings, key, content ?? files[key]);
+      onToast('已保存');
+    } catch {
+      onToast('保存失败');
+    } finally {
+      setMemSaving(false);
+    }
   };
 
   const titleMap: Record<ProfileView, string> = {
     root: '我',
-    memory: '长期记忆与人设',
+    memory: '记忆与人设',
     proactive: '主动提醒与关怀',
-    connectors: '连接器与 7 大 MCP',
-    phoneAgent: '代操作视觉模型',
-    update: '应用内更新设置',
+    connectors: '连接器',
+    gateway: '更新源设置',
+    phoneAgent: '代操作高级模型',
   };
 
   const phoneAgentSummary = (() => {
@@ -189,20 +208,22 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
     if (settings.phoneAgentApiBaseUrl && settings.phoneAgentCustomModel) {
       return settings.phoneAgentCustomModel;
     }
-    if (settings.phoneAgentModelRef) return settings.phoneAgentModelRef;
-    return '自动退化';
+    if (settings.phoneAgentModelRef) {
+      return settings.phoneAgentModelRef.split('/').pop() || '已启用';
+    }
+    return '未填·自动退化';
   })();
 
   const proactiveSummary = props.proactiveConfig.enabled
     ? [
-        props.proactiveConfig.morningWeatherEnabled ? '带伞' : '',
-        props.proactiveConfig.rainAlertEnabled ? '降雨' : '',
+        props.proactiveConfig.morningWeatherEnabled ? '天气' : '',
         props.proactiveConfig.bedtimeEnabled ? '早睡' : '',
-        props.proactiveConfig.parcelFollowupEnabled ? '取件' : '',
-      ].filter(Boolean).join(' · ') || '已开启'
+        props.proactiveConfig.parcelInstantEnabled || props.proactiveConfig.parcelFollowupEnabled ? '取件' : '',
+        props.proactiveConfig.hydrationEnabled ? '喝水' : '',
+      ]
+        .filter(Boolean)
+        .join(' · ') || '已开启'
     : '已关闭';
-
-  const paPreset = getProviderPreset(paProviderId);
 
   return (
     <BottomSheet
@@ -214,7 +235,12 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
         <>
           <div className="flex items-center gap-2">
             {view !== 'root' && (
-              <button type="button" aria-label="返回" className="cca-icon-btn w-8 h-8 -ml-1" onClick={() => navigateView('root')}>
+              <button
+                type="button"
+                aria-label="返回"
+                className="cca-icon-btn w-8 h-8 -ml-1"
+                onClick={() => navigateView('root')}
+              >
                 <ArrowLeft size={18} />
               </button>
             )}
@@ -227,20 +253,22 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
       }
     >
       <div key={view} className="cca-subview-enter" data-dir={viewDir}>
+
         {/* ROOT */}
         {view === 'root' && (
           <div className="flex flex-col gap-4">
-            <div className="cca-card p-4 flex items-center gap-3.5">
-              <CompanionOrb size="md" skin={settings.orbSkin} mood="happy" showFace={settings.companionFace} />
-              <div className="min-w-0 flex-1">
-                <div className="font-semibold text-[var(--text)] text-[16px]">Zest · 小脆橙</div>
-                <div className="t-meta text-[12px] mt-0.5">
-                  免服务器 · {memory.facts.length} 条本地记忆 · {memory.episodes.length} 段过往回忆
-                </div>
-              </div>
-            </div>
-
             <div className="cca-group divide-y divide-[var(--border)]">
+              <button
+                type="button"
+                className="w-full px-4 py-3.5 bg-transparent border-0 flex items-center justify-between text-left cca-card-press"
+                onClick={() => navigateView('memory')}
+              >
+                <span className="flex items-center gap-3 font-medium text-[var(--text)]">
+                  <Brain size={18} className="text-[var(--accent)]" />
+                  记忆与人设
+                </span>
+                <ChevronRight size={16} className="text-[var(--text-faint)]" />
+              </button>
               <button
                 type="button"
                 className="w-full px-4 py-3.5 bg-transparent border-0 flex items-center justify-between text-left cca-card-press"
@@ -248,10 +276,12 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
               >
                 <span className="flex items-center gap-3 font-medium text-[var(--text)]">
                   <Cpu size={18} className="text-[var(--accent)]" />
-                  模型与 API Key
+                  模型
                 </span>
                 <span className="flex items-center gap-1.5 min-w-0">
-                  <span className="t-meta truncate max-w-[140px]">{props.activeModelLabel}</span>
+                  <span className="t-meta truncate max-w-[140px]">
+                    {props.activeModelLabel}
+                  </span>
                   <ChevronRight size={16} className="text-[var(--text-faint)] shrink-0" />
                 </span>
               </button>
@@ -262,24 +292,12 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
               >
                 <span className="flex items-center gap-3 font-medium text-[var(--text)]">
                   <Smartphone size={18} className="text-[var(--accent)]" />
-                  代操作视觉模型
+                  代操作模型
                 </span>
                 <span className="flex items-center gap-1.5 min-w-0">
-                  <span className="t-meta truncate max-w-[140px]">{phoneAgentSummary}</span>
-                  <ChevronRight size={16} className="text-[var(--text-faint)] shrink-0" />
-                </span>
-              </button>
-              <button
-                type="button"
-                className="w-full px-4 py-3.5 bg-transparent border-0 flex items-center justify-between text-left cca-card-press"
-                onClick={() => navigateView('memory')}
-              >
-                <span className="flex items-center gap-3 font-medium text-[var(--text)]">
-                  <Brain size={18} className="text-[var(--accent)]" />
-                  长期记忆与人设
-                </span>
-                <span className="flex items-center gap-1.5 min-w-0">
-                  <span className="t-meta">{memory.facts.length} 条</span>
+                  <span className="t-meta truncate max-w-[140px]">
+                    {phoneAgentSummary}
+                  </span>
                   <ChevronRight size={16} className="text-[var(--text-faint)] shrink-0" />
                 </span>
               </button>
@@ -304,7 +322,18 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
               >
                 <span className="flex items-center gap-3 font-medium text-[var(--text)]">
                   <Link2 size={18} className="text-[var(--ok)]" />
-                  连接器与 7 大 MCP
+                  连接器与简报
+                </span>
+                <ChevronRight size={16} className="text-[var(--text-faint)]" />
+              </button>
+              <button
+                type="button"
+                className="w-full px-4 py-3.5 bg-transparent border-0 flex items-center justify-between text-left cca-card-press"
+                onClick={() => navigateView('gateway')}
+              >
+                <span className="flex items-center gap-3 font-medium text-[var(--text)]">
+                  <Server size={18} className="text-[var(--text-muted)]" />
+                  更新源设置
                 </span>
                 <ChevronRight size={16} className="text-[var(--text-faint)]" />
               </button>
@@ -325,262 +354,258 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
                     {props.updateProgress?.status === 'downloading'
                       ? `下载中 ${props.updateProgress.percent}%`
                       : props.updateProgress?.status === 'verifying'
-                        ? '校验安装包…'
+                        ? '校验中…'
                         : props.updateProgress?.status === 'installing'
                           ? '正在打开安装器…'
                           : props.hasUpdate
-                            ? `下载并更新 v${props.remoteUpdate?.versionName || ''}`
+                            ? '下载并更新'
                             : props.updateChecking
                               ? '检查更新中…'
                               : '检查更新'}
                   </span>
                 </span>
-                <span className="t-meta text-[12px]">
-                  {props.hasUpdate ? '有新版本' : `v${props.appInfo?.versionName || '1.0.0'}`}
+                <span className="flex items-center gap-1.5">
+                  <span className={`t-meta tabular ${props.hasUpdate ? 'text-[var(--amber)] font-medium' : ''}`}>
+                    {props.hasUpdate && props.remoteUpdate?.versionName
+                      ? `v${props.remoteUpdate.versionName}`
+                      : `v${props.appInfo?.versionName || '1.1.0'}`}
+                  </span>
+                  {props.hasUpdate && (
+                    <span className="w-2 h-2 rounded-full bg-[var(--amber)]" />
+                  )}
                 </span>
-              </button>
-              <button
-                type="button"
-                className="w-full px-4 py-3.5 bg-transparent border-0 flex items-center justify-between text-left cca-card-press"
-                onClick={() => navigateView('update')}
-              >
-                <span className="flex items-center gap-3 font-medium text-[var(--text)]">
-                  <Save size={18} className="text-[var(--text-muted)]" />
-                  更新源设置
-                </span>
-                <ChevronRight size={16} className="text-[var(--text-faint)]" />
               </button>
             </div>
 
-            {/* Citrus Mascot Skin Picker */}
-            <div className="cca-card p-3.5 flex flex-col gap-2.5">
-              <div className="flex items-center justify-between">
-                <span className="font-medium text-[var(--text)] text-[14px]">橙子形象皮肤</span>
-                <label className="flex items-center gap-2 text-[12px] text-[var(--text-muted)]">
-                  表情
-                  <input
-                    type="checkbox"
-                    className="accent-[var(--accent)]"
-                    checked={settings.companionFace}
-                    onChange={(e) => onUpdateSettings({ companionFace: e.target.checked })}
-                  />
-                </label>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {ORB_SKINS.map((sk) => {
-                  const active = settings.orbSkin === sk.id;
-                  return (
-                    <button
-                      key={sk.id}
-                      type="button"
-                      onClick={() => onUpdateSettings({ orbSkin: sk.id })}
-                      className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-colors ${
-                        active
-                          ? 'bg-[var(--accent-soft)] border-[var(--accent)]'
-                          : 'bg-[var(--surface)] border-[var(--border)]'
-                      }`}
-                    >
-                      <span className="w-7 h-7 rounded-full shrink-0" style={{ background: sk.dot }} />
-                      <span className="min-w-0">
-                        <div className="text-[13px] font-medium text-[var(--text)] truncate">{sk.label}</div>
-                        <div className="text-[11px] text-[var(--text-muted)] truncate">{sk.desc}</div>
-                      </span>
-                    </button>
-                  );
-                })}
+            <div className="cca-group divide-y divide-[var(--border)]">
+              <div className="px-4 py-3 flex items-center justify-between gap-3">
+                <span className="font-medium text-[var(--text)]">低风险空间自动上架</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.autoInstallPlugins}
+                  className="cca-switch"
+                  onClick={() => onUpdateSettings({ autoInstallPlugins: !settings.autoInstallPlugins })}
+                >
+                  <span className="cca-switch-thumb" />
+                </button>
               </div>
             </div>
 
-            <div className="text-center text-[11px] text-[var(--text-faint)] pt-1">
-              Zest（小脆橙）v{props.appInfo?.versionName || '1.0.0'} · 数据与 API Key 均仅保存在你的手机本地
+            <div className="cca-group px-4 py-3 flex items-center justify-between gap-3">
+              <span className="font-medium text-[var(--text)]">外观</span>
+              <SegmentedControl
+                className="w-[132px]"
+                buttonClassName="py-1"
+                ariaLabel="外观主题"
+                options={[
+                  { value: 'light', label: '浅色' },
+                  { value: 'dark', label: '深色' },
+                ]}
+                value={settings.theme}
+                onChange={(next) => onUpdateSettings({ theme: next })}
+              />
+            </div>
+
+            <div className="cca-group overflow-hidden">
+              <div className="px-4 py-3 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-[var(--text)]">陪伴外观</span>
+                  <span className="t-meta">
+                    {ORB_SKINS.find((s) => s.id === (settings.orbSkin || 'azure'))?.label}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {ORB_SKINS.map((s) => {
+                    const active = (settings.orbSkin || 'azure') === s.id;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => onUpdateSettings({ orbSkin: s.id })}
+                        className={`flex items-center gap-2.5 px-3 py-2.5 rounded-2xl border text-left transition-all cca-card-press ${
+                          active
+                            ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--text)]'
+                            : 'bg-[var(--surface-elevated)] border-transparent text-[var(--text-muted)]'
+                        }`}
+                      >
+                        <CompanionOrb
+                          size="xs"
+                          mood={active ? 'happy' : 'idle'}
+                          skin={s.id}
+                          showFace={settings.companionFace ?? true}
+                          calm={!active}
+                        />
+                        <span className="text-[13px] font-medium truncate">{s.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="px-4 py-3 flex items-center justify-between gap-3 border-t border-[var(--border)]">
+                <span className="text-[14px] text-[var(--text)]">灵动表情与陪伴互动</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.companionFace ?? true}
+                  className="cca-switch"
+                  onClick={() => onUpdateSettings({ companionFace: !(settings.companionFace ?? true) })}
+                >
+                  <span className="cca-switch-thumb" />
+                </button>
+              </div>
             </div>
           </div>
         )}
 
-        {/* LOCAL LONG-TERM MEMORY CENTER */}
+        {/* MEMORY & SOUL */}
         {view === 'memory' && (
           <div className="flex flex-col gap-3">
-            <div className="cca-card p-3 flex items-center justify-between gap-2">
-              <div className="text-[12px] text-[var(--text-muted)]">
-                聊天时自动悄悄记住你的口味、地址、习惯和重要日期
-              </div>
-              <input
-                type="checkbox"
-                className="w-5 h-5 accent-[var(--accent)] shrink-0"
-                checked={settings.memoryAutoSave}
-                onChange={(e) => onUpdateSettings({ memoryAutoSave: e.target.checked })}
-              />
-            </div>
-
             <SegmentedControl
-              value={memTab}
-              onChange={setMemTab}
+              ariaLabel="记忆与人设分页"
               options={[
-                { value: 'facts', label: `记忆(${memory.facts.length})` },
-                { value: 'profile', label: '档案' },
-                { value: 'episodes', label: `回忆(${memory.episodes.length})` },
+                { value: 'user', label: '关于我' },
+                { value: 'memory', label: '记忆' },
                 { value: 'soul', label: '人设' },
               ]}
+              value={memTab}
+              onChange={setMemTab}
             />
 
-            {memTab === 'facts' && (
-              <div className="flex flex-col gap-2.5">
-                <form
-                  className="flex gap-1.5"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (!newFact.trim()) return;
-                    const res = upsertMemoryFact(memory, {
-                      content: newFact,
-                      category: newFactCat,
-                      source: 'manual',
-                    });
-                    commitMemory(res.store, res.updated ? '已更新记忆' : '已记下新记忆');
-                    setNewFact('');
-                  }}
-                >
+            {memLoading ? (
+              <div className="t-meta py-10 text-center">加载中…</div>
+            ) : memTab === 'user' ? (
+              <>
+                <div className="flex gap-2">
                   <select
-                    className="cca-field w-[92px] text-[12px] px-2 shrink-0"
-                    value={newFactCat}
-                    onChange={(e) => setNewFactCat(e.target.value as MemoryCategory)}
+                    className="cca-field w-[100px] shrink-0"
+                    value={dirPrefix}
+                    onChange={(e) => setDirPrefix(e.target.value as 'Prefer' | 'Always' | 'Never')}
                   >
-                    {(Object.keys(MEMORY_CATEGORY_LABELS) as MemoryCategory[]).map((c) => (
-                      <option key={c} value={c}>{MEMORY_CATEGORY_LABELS[c]}</option>
-                    ))}
+                    <option value="Prefer">Prefer</option>
+                    <option value="Always">Always</option>
+                    <option value="Never">Never</option>
                   </select>
                   <input
-                    className="cca-field flex-1 text-[13px]"
-                    placeholder="比如：我喝咖啡只喝热美式"
-                    value={newFact}
-                    onChange={(e) => setNewFact(e.target.value)}
+                    className="cca-field"
+                    value={dirText}
+                    onChange={(e) => setDirText(e.target.value)}
+                    placeholder="添加一条偏好…"
                   />
-                  <button type="submit" className="cca-btn-primary px-3 shrink-0" aria-label="添加记忆">
-                    <Plus size={16} />
+                  <button
+                    type="button"
+                    className="cca-btn-ghost px-3"
+                    onClick={async () => {
+                      if (!dirText.trim()) return;
+                      const next = `${files.user.trimEnd()}\n- ${dirPrefix} ${dirText.trim()}\n`;
+                      setFiles((p) => ({ ...p, user: next }));
+                      setDirText('');
+                      await handleSaveMemory('user', next);
+                    }}
+                  >
+                    <Plus size={15} />
                   </button>
-                </form>
-
-                {memory.facts.length === 0 ? (
-                  <div className="cca-card p-5 text-center t-meta text-[13px]">
-                    还没有记住事实条。你可以在聊天里随口说「我住望京」「不喜欢香菜」，小脆橙会自动帮你记下～
-                  </div>
-                ) : (
-                  <div className="cca-group divide-y divide-[var(--border)]">
-                    {memory.facts.map((f) => (
-                      <div key={f.id} className="px-3.5 py-2.5 flex items-start gap-2">
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                            <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)]">
-                              {MEMORY_CATEGORY_LABELS[f.category] || '记忆'}
-                            </span>
-                            {f.source === 'chat' && <span>对话自动记</span>}
-                          </div>
-                          <div className="text-[13.5px] text-[var(--text)] mt-1 break-words">{f.content}</div>
-                        </div>
-                        <button
-                          type="button"
-                          aria-label="置顶"
-                          className={`cca-icon-btn w-7 h-7 ${f.pinned ? 'text-[var(--accent)]' : 'text-[var(--text-faint)]'}`}
-                          onClick={() => commitMemory(togglePinMemoryFact(memory, f.id))}
-                        >
-                          <Pin size={14} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="删除"
-                          className="cca-icon-btn w-7 h-7 text-[var(--text-faint)]"
-                          onClick={() => commitMemory(forgetMemoryFact(memory, '', f.id).store, '已移除')}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {memTab === 'profile' && (
-              <div className="flex flex-col gap-2">
+                </div>
                 <textarea
-                  className="cca-field min-h-[160px] text-[13.5px] leading-relaxed"
-                  placeholder="在这里写关于你自己的长期背景：称呼、城市、职业、饮食禁忌、常去地点等…"
-                  value={memory.userProfile}
-                  onChange={(e) => setMemory({ ...memory, userProfile: e.target.value })}
+                  rows={9}
+                  className="cca-field resize-y"
+                  value={files.user}
+                  onChange={(e) => setFiles((p) => ({ ...p, user: e.target.value }))}
                 />
                 <button
                   type="button"
-                  className="cca-btn-primary py-2 flex items-center justify-center gap-1.5"
-                  onClick={() => commitMemory(memory, '已保存个人档案')}
+                  disabled={memSaving}
+                  className="cca-btn-primary w-full py-2.5"
+                  onClick={() => handleSaveMemory('user')}
                 >
-                  <Save size={15} /> 保存档案
+                  <Save size={15} />
+                  保存
                 </button>
-              </div>
-            )}
-
-            {memTab === 'episodes' && (
-              memory.episodes.length === 0 ? (
-                <div className="cca-card p-5 text-center t-meta text-[13px]">
-                  长对话或切换新对话时，小脆橙会自动压缩保存过往摘要，以后聊到旧事能自动回忆。
-                </div>
-              ) : (
-                <div className="cca-group divide-y divide-[var(--border)]">
-                  {memory.episodes.map((ep) => (
-                    <div key={ep.id} className="px-3.5 py-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-[13.5px] text-[var(--text)] truncate">{ep.title}</span>
-                        <span className="text-[11px] text-[var(--text-faint)] shrink-0">
-                          {new Date(ep.createdAt).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })}
-                        </span>
-                      </div>
-                      <div className="t-meta text-[12px] mt-1">{ep.summary}</div>
-                    </div>
-                  ))}
-                </div>
-              )
-            )}
-
-            {memTab === 'soul' && (
-              <div className="flex flex-col gap-2">
+              </>
+            ) : memTab === 'memory' ? (
+              <>
                 <textarea
-                  className="cca-field min-h-[160px] text-[13.5px] leading-relaxed"
-                  placeholder="自定义小脆橙的说话语气与性格…"
-                  value={memory.soulPersona}
-                  onChange={(e) => setMemory({ ...memory, soulPersona: e.target.value })}
+                  rows={11}
+                  className="cca-field resize-y"
+                  value={files.memory}
+                  onChange={(e) => setFiles((p) => ({ ...p, memory: e.target.value }))}
+                  placeholder="长期记忆"
                 />
                 <button
                   type="button"
-                  className="cca-btn-primary py-2 flex items-center justify-center gap-1.5"
-                  onClick={() => commitMemory(memory, '已保存性格人设')}
+                  disabled={memSaving}
+                  className="cca-btn-primary w-full py-2.5"
+                  onClick={() => handleSaveMemory('memory')}
                 >
-                  <Save size={15} /> 保存人设
+                  <Save size={15} />
+                  保存
                 </button>
-              </div>
+              </>
+            ) : (
+              <>
+                <textarea
+                  rows={3}
+                  className="cca-field resize-y"
+                  value={files.identity}
+                  onChange={(e) => setFiles((p) => ({ ...p, identity: e.target.value }))}
+                  placeholder="IDENTITY.md"
+                />
+                <textarea
+                  rows={7}
+                  className="cca-field resize-y"
+                  value={files.soul}
+                  onChange={(e) => setFiles((p) => ({ ...p, soul: e.target.value }))}
+                  placeholder="SOUL.md"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={memSaving}
+                    className="cca-btn-ghost py-2.5"
+                    onClick={() => handleSaveMemory('identity')}
+                  >
+                    保存身份
+                  </button>
+                  <button
+                    type="button"
+                    disabled={memSaving}
+                    className="cca-btn-primary py-2.5"
+                    onClick={() => handleSaveMemory('soul')}
+                  >
+                    保存人设
+                  </button>
+                </div>
+              </>
             )}
 
-            {/* Backup & Restore */}
-            <div className="flex gap-2 pt-1">
+            <div className="pt-2 border-t border-[var(--border)] flex gap-2">
               <button
                 type="button"
-                className="cca-btn-ghost flex-1 py-2 text-[13px] flex items-center justify-center gap-1.5"
+                className="cca-btn-ghost flex-1 py-2 text-[12.5px]"
                 onClick={() => {
-                  const blob = new Blob([exportMemoryBackup(memory)], { type: 'application/json' });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = `xiaocuicheng-memory-${new Date().toISOString().slice(0, 10)}.json`;
-                  a.click();
-                  URL.revokeObjectURL(url);
-                  onToast('已导出记忆备份 JSON');
+                  try {
+                    const data = exportMemoryBackup(loadMemoryStore());
+                    const blob = new Blob([data], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `zest-memory-${new Date().toISOString().slice(0, 10)}.json`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    onToast('已导出记忆备份 JSON');
+                  } catch {
+                    onToast('导出失败');
+                  }
                 }}
               >
-                <Download size={14} /> 导出备份
+                导出备份
               </button>
               <button
                 type="button"
-                className="cca-btn-ghost flex-1 py-2 text-[13px] flex items-center justify-center gap-1.5"
+                className="cca-btn-ghost flex-1 py-2 text-[12.5px]"
                 onClick={() => importInputRef.current?.click()}
               >
-                <Upload size={14} /> 导入恢复
+                导入恢复
               </button>
               <input
                 ref={importInputRef}
@@ -592,8 +617,12 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
                   e.target.value = '';
                   if (!file) return;
                   try {
-                    const imported = importMemoryBackup(await file.text());
-                    commitMemory(imported, `已恢复 ${imported.facts.length} 条记忆`);
+                    const text = await file.text();
+                    const restored = importMemoryBackup(text);
+                    saveMemoryStore(restored);
+                    const res = await fetchMemory(settings);
+                    setFiles(res.files);
+                    onToast(`已恢复 ${restored.facts.length} 条记忆`);
                   } catch (err) {
                     onToast(err instanceof Error ? err.message : '导入失败');
                   }
@@ -603,7 +632,7 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
           </div>
         )}
 
-        {/* PROACTIVE */}
+        {/* PROACTIVE REMINDERS */}
         {view === 'proactive' && (
           <ProactiveSettingsView
             config={props.proactiveConfig}
@@ -615,118 +644,242 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
           />
         )}
 
-        {/* CONNECTORS & 7 DIRECT MCPS */}
+        {/* CONNECTORS */}
         {view === 'connectors' && (
           <div className="flex flex-col gap-4">
-            <div>
-              <div className="t-meta font-medium px-1 mb-2">生活服务直连（纯手机直连 7 大远程 MCP）</div>
-              <div className="flex flex-wrap gap-1.5 mb-2.5 px-0.5">
-                {['全部', ...CONNECTOR_CATEGORY_ORDER].map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    className={`px-2.5 py-1 rounded-full text-[12px] border transition-colors ${
-                      selectedCategory === cat
-                        ? 'bg-[var(--accent)] text-[var(--accent-ink)] border-[var(--accent)]'
-                        : 'bg-[var(--surface)] text-[var(--text-muted)] border-[var(--border)]'
-                    }`}
-                    onClick={() => setSelectedCategory(cat)}
-                  >
-                    {cat}
-                  </button>
-                ))}
+            <div className="cca-card p-4">
+              <div className="flex items-center justify-between mb-2">
+                <span className="font-semibold">早晚简报</span>
+                <button
+                  type="button"
+                  disabled={props.briefingRunning}
+                  className="cca-btn-ghost py-1 px-2.5"
+                  onClick={props.onRunBriefing}
+                >
+                  <RefreshCw size={13} className={props.briefingRunning ? 'animate-spin' : ''} />
+                  生成
+                </button>
               </div>
-
-              <div className="flex flex-col gap-3">
-                {CONNECTOR_CATEGORY_ORDER.filter((cat) => selectedCategory === '全部' || selectedCategory === cat).map((cat) => {
-                  const list = props.cloudConnectors.filter((c) => c.category === cat);
-                  if (list.length === 0) return null;
-                  const meta = CONNECTOR_CATEGORY_META[cat];
-                  return (
-                    <div key={cat}>
-                      <div className="text-[12px] font-medium text-[var(--text-muted)] px-1 mb-1.5">
-                        {cat}{meta?.subtitle ? ` · ${meta.subtitle}` : ''}
-                      </div>
-                      <div className="cca-group divide-y divide-[var(--border)]">
-                        {list.map((conn) => {
-                          const configurable = isConnectorConfigurable(conn.id);
-                          const isOpen = expandedConnId === conn.id;
-                          const badge = getConnectorStatusBadge(conn, props.permissions, props.cloudConnectors);
-                          return (
-                            <div key={conn.id} className="px-3.5 py-3 flex flex-col gap-2">
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    <span className="font-medium text-[var(--text)] text-[14px]">{conn.name}</span>
-                                    {isMcpConnector(conn.id) && (
-                                      <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-medium">MCP</span>
-                                    )}
-                                    {badge && (
-                                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${badge.ok ? 'bg-[var(--ok-soft)] text-[var(--ok)]' : 'bg-[var(--surface-elevated)] text-[var(--text-muted)]'}`}>
-                                        {badge.text}
-                                      </span>
-                                    )}
-                                  </div>
-                                  {conn.note && <div className="t-meta text-[12px] line-clamp-2 mt-0.5">{conn.note}</div>}
-                                </div>
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  {configurable && (
-                                    <button
-                                      type="button"
-                                      className={`cca-btn-ghost py-1.5 px-2.5 text-[12px] ${isOpen ? 'border-[var(--accent)] text-[var(--accent)]' : ''}`}
-                                      onClick={() => setExpandedConnId(isOpen ? null : conn.id)}
-                                    >
-                                      {isOpen ? '收起' : '配置'}
-                                    </button>
-                                  )}
-                                  <select
-                                    className="cca-field w-[78px] py-1.5 px-1.5 text-[12px]"
-                                    value={conn.access}
-                                    onChange={(e) => {
-                                      const next = props.cloudConnectors.map((it) =>
-                                        it.id === conn.id ? { ...it, access: e.target.value as CloudConnectorItem['access'] } : it
-                                      );
-                                      props.onSaveCloudConnectors(next);
-                                    }}
-                                  >
-                                    <option value="off">关闭</option>
-                                    <option value="read">仅读</option>
-                                    <option value="approve">需审批</option>
-                                    <option value="auto">自动</option>
-                                  </select>
-                                </div>
-                              </div>
-                              {configurable && isOpen && (
-                                <ConnectorConfigPanel
-                                  conn={conn}
-                                  allConnectors={props.cloudConnectors}
-                                  settings={settings}
-                                  permissions={props.permissions}
-                                  onRefreshPermissions={props.onRefreshPermissions}
-                                  onRefreshShipments={props.onRefreshShipments}
-                                  onSaveConfig={(connId, config, account, nextAccess) => {
-                                    const next = props.cloudConnectors.map((it) =>
-                                      it.id === connId
-                                        ? { ...it, ...(nextAccess ? { access: nextAccess } : {}), ...(account !== undefined ? { account } : {}), config: { ...(it.config || {}), ...config } }
-                                        : it
-                                    );
-                                    props.onSaveCloudConnectors(next);
-                                  }}
-                                  onToast={onToast}
-                                />
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
+              <div className="flex items-center justify-between py-1.5">
+                <span className="text-[var(--text)]">每日推送</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={props.briefingConfig.enabled}
+                  className="cca-switch"
+                  onClick={() => props.onSaveBriefingConfig({ enabled: !props.briefingConfig.enabled })}
+                >
+                  <span className="cca-switch-thumb" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2 mt-2">
+                <input
+                  type="time"
+                  className="cca-field tabular"
+                  value={props.briefingConfig.morningTime}
+                  onChange={(e) => props.onSaveBriefingConfig({ morningTime: e.target.value })}
+                />
+                <input
+                  type="time"
+                  className="cca-field tabular"
+                  value={props.briefingConfig.eveningTime}
+                  onChange={(e) => props.onSaveBriefingConfig({ eveningTime: e.target.value })}
+                />
               </div>
             </div>
 
             <div>
-              <div className="t-meta font-medium px-1 mb-2">手机联动权限</div>
+              <div className="flex items-center justify-between px-1">
+                <div className="t-meta font-medium">云端连接器与 MCP</div>
+                {props.onRefreshConnectors && (
+                  <button
+                    type="button"
+                    aria-label="刷新连接器"
+                    className="cca-icon-btn w-7 h-7"
+                    onClick={() => {
+                      props.onRefreshConnectors?.();
+                      onToast('已刷新连接器');
+                    }}
+                  >
+                    <RefreshCw size={13} />
+                  </button>
+                )}
+              </div>
+              <div className="text-[12px] text-[var(--text-faint)] px-1 mt-0.5 mb-2.5">
+                按类别配置个人授权 Key / Token，开启后直接和星柚对话即可调用
+              </div>
+
+              {(() => {
+                const groupsMap = new Map<string, CloudConnectorItem[]>();
+                for (const c of props.cloudConnectors) {
+                  const cat = c.category || '其他';
+                  const list = groupsMap.get(cat) || [];
+                  list.push(c);
+                  groupsMap.set(cat, list);
+                }
+                const orderedCats: string[] = [];
+                for (const cat of CONNECTOR_CATEGORY_ORDER) {
+                  if (groupsMap.has(cat)) orderedCats.push(cat);
+                }
+                for (const cat of groupsMap.keys()) {
+                  if (!orderedCats.includes(cat)) orderedCats.push(cat);
+                }
+                const visibleCats =
+                  selectedCategory === '全部'
+                    ? orderedCats
+                    : orderedCats.filter((c) => c === selectedCategory);
+
+                return (
+                  <div className="flex flex-col gap-3.5">
+                    {/* Scrollable category filter pills */}
+                    <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1" style={{ scrollbarWidth: 'none' }}>
+                      {['全部', ...orderedCats].map((cat) => {
+                        const active = selectedCategory === cat;
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => setSelectedCategory(cat)}
+                            className={`shrink-0 px-3 py-1.5 rounded-full text-[12px] font-medium border transition-colors ${
+                              active
+                                ? 'bg-[var(--ink-primary)] text-[var(--bg)] border-transparent'
+                                : 'bg-[var(--surface)] text-[var(--text-muted)] border-[var(--border)]'
+                            }`}
+                          >
+                            {cat}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Grouped category sections */}
+                    {visibleCats.map((cat) => {
+                      const items = groupsMap.get(cat) || [];
+                      const meta = CONNECTOR_CATEGORY_META[cat];
+                      const activeCount = items.filter((it) => {
+                        if (it.access === 'off') return false;
+                        const b = getConnectorStatusBadge(it, props.permissions, props.cloudConnectors);
+                        return b ? b.ok : true;
+                      }).length;
+
+                      return (
+                        <div key={cat} className="flex flex-col gap-1.5">
+                          <div className="flex items-baseline justify-between gap-2 px-1">
+                            <div className="min-w-0">
+                              <span className="text-[13px] font-semibold text-[var(--text)]">{cat}</span>
+                              {meta?.subtitle && (
+                                <span className="text-[11.5px] text-[var(--text-faint)] ml-2">
+                                  {meta.subtitle}
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[11px] text-[var(--text-faint)] tabular shrink-0">
+                              {activeCount}/{items.length} 就绪
+                            </span>
+                          </div>
+                          <div className="cca-group divide-y divide-[var(--border)]">
+                            {items.map((conn) => {
+                              const badge = getConnectorStatusBadge(conn, props.permissions, props.cloudConnectors);
+                              const configurable = isConnectorConfigurable(conn.id);
+                              const isMcp = isMcpConnector(conn.id);
+                              const isOpen = expandedConnId === conn.id;
+                              return (
+                                <div key={conn.id} className="px-4 py-3 flex flex-col gap-2">
+                                  <div className="flex items-start justify-between gap-2.5">
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <span className="font-medium text-[var(--text)] text-[14px] leading-snug">
+                                          {conn.name}
+                                        </span>
+                                        {isMcp && (
+                                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
+                                            MCP
+                                          </span>
+                                        )}
+                                        {badge && (
+                                          <span
+                                            className={`px-1.5 py-0.5 rounded-full text-[10.5px] font-medium shrink-0 ${
+                                              badge.ok
+                                                ? 'bg-[var(--ok-soft)] text-[var(--ok)]'
+                                                : 'bg-[var(--surface-elevated)] text-[var(--text-muted)]'
+                                            }`}
+                                          >
+                                            {badge.text}
+                                          </span>
+                                        )}
+                                      </div>
+                                      {conn.note && (
+                                        <div className="t-meta text-[12px] line-clamp-2 mt-0.5">{conn.note}</div>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      {configurable && (
+                                        <button
+                                          type="button"
+                                          className={`cca-btn-ghost py-1.5 px-2.5 text-[12px] ${isOpen ? 'border-[var(--accent)] text-[var(--accent)]' : ''}`}
+                                          onClick={() => setExpandedConnId(isOpen ? null : conn.id)}
+                                        >
+                                          {isOpen ? '收起' : '配置'}
+                                        </button>
+                                      )}
+                                      <select
+                                        className="cca-field w-[78px] py-1.5 px-1.5 text-[12px] shrink-0"
+                                        value={conn.access}
+                                        onChange={(e) => {
+                                          const next = props.cloudConnectors.map((it) =>
+                                            it.id === conn.id
+                                              ? { ...it, access: e.target.value as CloudConnectorItem['access'] }
+                                              : it
+                                          );
+                                          props.onSaveCloudConnectors(next);
+                                        }}
+                                      >
+                                        <option value="off">关闭</option>
+                                        <option value="read">仅读</option>
+                                        <option value="approve">需审批</option>
+                                        <option value="auto">自动</option>
+                                      </select>
+                                    </div>
+                                  </div>
+
+                                  {configurable && isOpen && (
+                                    <ConnectorConfigPanel
+                                      conn={conn}
+                                      allConnectors={props.cloudConnectors}
+                                      settings={settings}
+                                      permissions={props.permissions}
+                                      onRefreshPermissions={props.onRefreshPermissions}
+                                      onRefreshShipments={props.onRefreshShipments}
+                                      onSaveConfig={(connId, config, account, nextAccess) => {
+                                        const next = props.cloudConnectors.map((it) =>
+                                          it.id === connId
+                                            ? {
+                                                ...it,
+                                                ...(nextAccess ? { access: nextAccess } : {}),
+                                                ...(account !== undefined ? { account } : {}),
+                                                config: { ...(it.config || {}), ...config },
+                                              }
+                                            : it
+                                        );
+                                        props.onSaveCloudConnectors(next);
+                                      }}
+                                      onToast={onToast}
+                                    />
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div>
+              <div className="t-meta font-medium px-1 mb-2">手机联动</div>
               <AndroidLinkView
                 section={props.linkSection}
                 onSectionChange={props.onLinkSectionChange}
@@ -752,6 +905,84 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
           </div>
         )}
 
+        {/* UPDATE SOURCE (replaces legacy gateway) */}
+        {view === 'gateway' && (
+          <form
+            className="flex flex-col gap-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              onUpdateSettings({
+                updateUrl: updateUrl.trim(),
+                updateToken: updateToken.trim(),
+              });
+              onToast('已保存更新源');
+              navigateView('root');
+            }}
+          >
+            <div className="cca-card px-3.5 py-2.5 text-[12px] text-[var(--text-muted)] leading-relaxed">
+              支持两种应用内更新源：Tailscale 自建地址（例如 <code className="text-[11px]">/api/app/latest?app=zest</code>）或 GitHub Releases API（例如 <code className="text-[11px]">https://api.github.com/repos/你/仓库/releases/latest</code>）。
+            </div>
+            <label className="flex flex-col gap-1">
+              <span className="t-meta">更新检查地址（JSON / GitHub Releases API）</span>
+              <input
+                className="cca-field"
+                placeholder="https://.../api/app/latest?app=zest"
+                value={updateUrl}
+                onChange={(e) => setUpdateUrl(e.target.value)}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="t-meta">访问令牌（Token，公开仓库可留空）</span>
+              <input
+                type="password"
+                className="cca-field"
+                placeholder="Bearer Token"
+                value={updateToken}
+                onChange={(e) => setUpdateToken(e.target.value)}
+              />
+            </label>
+
+            {testResult && (
+              <div className="cca-card px-3.5 py-2.5 flex flex-col gap-1 text-[var(--text-meta)]">
+                <div className={testResult.ok ? 'text-[var(--ok)]' : 'text-[var(--danger)]'}>
+                  {testResult.msg}
+                </div>
+              </div>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                disabled={testing}
+                className="cca-btn-ghost flex-1 py-2.5"
+                onClick={async () => {
+                  setTesting(true);
+                  const res = await checkForAppUpdate({
+                    updateUrl: updateUrl.trim(),
+                    updateToken: updateToken.trim(),
+                  });
+                  if (res.ok && res.update.available) {
+                    setTestResult({
+                      ok: true,
+                      msg: `连接成功：检测到版本 v${res.update.versionName || '未知'}${res.update.versionCode ? ` (code ${res.update.versionCode})` : ''}`,
+                    });
+                  } else if (res.ok) {
+                    setTestResult({ ok: true, msg: '连接成功，当前更新源暂无可用 APK' });
+                  } else {
+                    setTestResult({ ok: false, msg: res.error || '检查更新失败' });
+                  }
+                  setTesting(false);
+                }}
+              >
+                {testing ? '检测中…' : '测试更新源'}
+              </button>
+              <button type="submit" className="cca-btn-primary flex-1 py-2.5">
+                保存
+              </button>
+            </div>
+          </form>
+        )}
+
         {/* PHONE AGENT ADVANCED MODEL */}
         {view === 'phoneAgent' && (
           <form
@@ -761,9 +992,9 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
               const isCustom = paSource === 'custom';
               onUpdateSettings({
                 phoneAgentAdvancedEnabled: paEnabled,
-                phoneAgentProviderId: isCustom ? '' : paProviderId,
-                phoneAgentModelRef: isCustom ? '' : paModelId,
-                phoneAgentApiBaseUrl: isCustom ? paBaseUrl.trim().replace(/\/+$/, '') : '',
+                phoneAgentProviderId: isCustom ? '' : paProviderId.trim(),
+                phoneAgentModelRef: isCustom ? '' : paModelRef.trim(),
+                phoneAgentApiBaseUrl: isCustom ? paApiBaseUrl.trim().replace(/\/+$/, '') : '',
                 phoneAgentApiKey: isCustom ? paApiKey.trim() : '',
                 phoneAgentCustomModel: isCustom ? paCustomModel.trim() : '',
                 phoneAgentProtocol: paProtocol,
@@ -772,12 +1003,12 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
               navigateView('root');
             }}
           >
-            <div className="cca-card p-3.5">
+            <div className="cca-card p-3.5 flex flex-col gap-2">
               <label className="flex items-center justify-between gap-3 cursor-pointer">
                 <div className="min-w-0">
                   <div className="font-medium text-[var(--text)]">启用专用代操作高级模型</div>
                   <div className="t-meta text-[12px] mt-0.5">
-                    推荐使用 AutoGLM-Phone 或 UI-TARS；未配置或调用失败时会自动退化到普通视觉模型（720p SoM 编号增强）。
+                    可单独指定 AutoGLM-Phone-9B、UI-TARS 或更强的视觉模型；未配置或调用失败时自动退化到当前普通视觉模型（SoM 编号增强）。
                   </div>
                 </div>
                 <input
@@ -795,70 +1026,66 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
                   value={paSource}
                   onChange={setPaSource}
                   options={[
-                    { value: 'preset', label: '预置厂商模型' },
-                    { value: 'custom', label: '自定义 API' },
+                    { value: 'gateway', label: '预置厂商模型' },
+                    { value: 'custom', label: '自定义 API 接口' },
                   ]}
                 />
 
-                {paSource === 'preset' ? (
-                  <div className="flex flex-col gap-2.5">
-                    <label className="flex flex-col gap-1">
-                      <span className="t-meta">选择厂商（自动复用已填 API Key）</span>
-                      <select
-                        className="cca-field"
-                        value={paProviderId}
-                        onChange={(e) => {
-                          const pid = e.target.value;
-                          setPaProviderId(pid);
-                          const p = getProviderPreset(pid);
-                          const best = p.models.find((m) => m.isGuiSpecialist) || p.models.find((m) => m.supportsVision) || p.models[0];
-                          setPaModelId(best?.id || '');
-                        }}
-                      >
-                        {MODEL_PROVIDER_PRESETS.filter((p) => p.id !== 'custom').map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}{settings.providerKeys?.[p.id]?.trim() ? '（已填 Key）' : '（未填 Key）'}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="t-meta">选择视觉 / 操控模型</span>
-                      <select
-                        className="cca-field"
-                        value={paModelId}
-                        onChange={(e) => setPaModelId(e.target.value)}
-                      >
-                        {paPreset.models.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.name}{m.isGuiSpecialist ? '（操控专用）' : m.supportsVision ? '（视觉）' : ''}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
+                {paSource === 'gateway' ? (
+                  <label className="flex flex-col gap-1">
+                    <span className="t-meta">从预置厂商已支持视觉/GUI 的模型中选择（复用该厂商 Key）</span>
+                    <select
+                      className="cca-field"
+                      value={paProviderId && paModelRef ? `${paProviderId}::${paModelRef}` : ''}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (!raw) {
+                          setPaProviderId('');
+                          setPaModelRef('');
+                          return;
+                        }
+                        const [pid, mid] = raw.split('::');
+                        setPaProviderId(pid || '');
+                        setPaModelRef(mid || '');
+                      }}
+                    >
+                      <option value="">不指定（自动退化到当前普通视觉模型）</option>
+                      {MODEL_PROVIDER_PRESETS.filter((p) => p.id !== 'custom').flatMap((p) =>
+                        p.models
+                          .filter((m) => m.supportsVision || m.isGuiSpecialist)
+                          .map((m) => {
+                            const hasKey = Boolean(settings.providerKeys?.[p.id]?.trim());
+                            return (
+                              <option key={`${p.id}::${m.id}`} value={`${p.id}::${m.id}`}>
+                                {p.shortName} · {m.name}{m.isGuiSpecialist ? ' [GUI专用]' : ''}{hasKey ? ' ✓已填Key' : ' (未填Key)'}
+                              </option>
+                            );
+                          })
+                      )}
+                    </select>
+                  </label>
                 ) : (
                   <div className="flex flex-col gap-2.5">
                     <label className="flex flex-col gap-1">
                       <span className="t-meta">OpenAI 兼容 Base URL</span>
                       <input
                         className="cca-field"
-                        placeholder="https://open.bigmodel.cn/api/paas/v4"
-                        value={paBaseUrl}
-                        onChange={(e) => setPaBaseUrl(e.target.value)}
+                        placeholder="例如 https://open.bigmodel.cn/api/paas/v4"
+                        value={paApiBaseUrl}
+                        onChange={(e) => setPaApiBaseUrl(e.target.value)}
                       />
                     </label>
                     <label className="flex flex-col gap-1">
-                      <span className="t-meta">模型 ID</span>
+                      <span className="t-meta">模型名称（Model ID）</span>
                       <input
                         className="cca-field"
-                        placeholder="autoglm-phone / qwen2.5-vl-72b-instruct"
+                        placeholder="例如 autoglm-phone / qwen2.5-vl-72b-instruct"
                         value={paCustomModel}
                         onChange={(e) => setPaCustomModel(e.target.value)}
                       />
                     </label>
                     <label className="flex flex-col gap-1">
-                      <span className="t-meta">API Key（本地 vLLM 可留空）</span>
+                      <span className="t-meta">API Key（本地自建 vLLM 可留空）</span>
                       <input
                         type="password"
                         className="cca-field"
@@ -886,68 +1113,12 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
             )}
 
             <div className="cca-card px-3.5 py-2.5 text-[12px] text-[var(--text-muted)] leading-relaxed">
-              代操作引擎 100% 运行在手机端后台线程，内置 720p 清晰截图、SoM 编号、多窗口纯图标识别、防死循环画面反馈与支付/叫车硬熔断。
+              当前无障碍引擎已默认开启：720px 清晰截图、多窗口与纯图标控件识别、SoM 编号定位及画面无变化防死循环。即使关闭高级选项，普通视觉模型也能直接受益。
             </div>
 
             <button type="submit" className="cca-btn-primary w-full py-2.5">
               保存设置
             </button>
-          </form>
-        )}
-
-        {/* IN-APP UPDATE SOURCE */}
-        {view === 'update' && (
-          <form
-            className="flex flex-col gap-3"
-            onSubmit={(e) => {
-              e.preventDefault();
-              onUpdateSettings({
-                updateUrl: updUrl.trim(),
-                updateToken: updToken.trim(),
-              });
-              onToast('已保存更新源设置');
-              navigateView('root');
-            }}
-          >
-            <div className="cca-card p-3.5 text-[12.5px] text-[var(--text-muted)] leading-relaxed">
-              同时支持两种更新通道：<br />
-              1. <b>私有 Tailscale 通道</b>（专属包默认预填）：<code>https://.../api/app/latest?app=zest</code><br />
-              2. <b>GitHub Releases 通道</b>：<code>https://api.github.com/repos/用户名/仓库名/releases/latest</code>
-            </div>
-            <label className="flex flex-col gap-1">
-              <span className="t-meta">更新源 URL</span>
-              <input
-                className="cca-field text-[13px]"
-                placeholder="https://.../api/app/latest?app=zest"
-                value={updUrl}
-                onChange={(e) => setUpdUrl(e.target.value)}
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="t-meta">鉴权 Token（公开 GitHub 仓库可留空）</span>
-              <input
-                type="password"
-                className="cca-field text-[13px]"
-                placeholder="私有更新源 Bearer Token"
-                value={updToken}
-                onChange={(e) => setUpdToken(e.target.value)}
-              />
-            </label>
-            <div className="flex gap-2 pt-1">
-              <button
-                type="button"
-                className="cca-btn-ghost flex-1 py-2.5"
-                onClick={() => {
-                  onUpdateSettings({ updateUrl: updUrl.trim(), updateToken: updToken.trim() });
-                  props.onCheckUpdate();
-                }}
-              >
-                立即检查更新
-              </button>
-              <button type="submit" className="cca-btn-primary flex-1 py-2.5">
-                保存
-              </button>
-            </div>
           </form>
         )}
       </div>

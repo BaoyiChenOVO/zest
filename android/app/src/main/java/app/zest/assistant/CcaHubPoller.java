@@ -407,7 +407,7 @@ public class CcaHubPoller extends BroadcastReceiver {
                 String id = item.optString("id", "").trim();
                 if (id.isEmpty() || seen.contains(id)) continue;
 
-                String title = item.optString("title", "小脆橙提醒");
+                String title = item.optString("title", "星柚提醒");
                 String body = item.optString("body", "");
                 boolean urgent = item.optBoolean("urgent", false);
                 String category = item.optString("category", "");
