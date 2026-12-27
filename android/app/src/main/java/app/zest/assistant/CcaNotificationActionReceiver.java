@@ -1,4 +1,4 @@
-package app.xiaocuicheng.assistant;
+package app.zest.assistant;
 
 import android.app.AlarmManager;
 import android.app.NotificationManager;
@@ -12,8 +12,8 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 public class CcaNotificationActionReceiver extends BroadcastReceiver {
-    public static final String ACTION_DONE = "app.xiaocuicheng.assistant.ACTION_NOTIFY_DONE";
-    public static final String ACTION_SNOOZE = "app.xiaocuicheng.assistant.ACTION_NOTIFY_SNOOZE";
+    public static final String ACTION_DONE = "app.zest.assistant.ACTION_NOTIFY_DONE";
+    public static final String ACTION_SNOOZE = "app.zest.assistant.ACTION_NOTIFY_SNOOZE";
 
     @Override
     public void onReceive(Context context, Intent intent) {

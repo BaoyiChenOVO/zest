@@ -509,7 +509,7 @@ export const ccaBridge: CcaBridgePlugin = isNativeAndroid
       },
       async getAppInfo() {
         return {
-          packageName: 'app.xiaocuicheng.assistant',
+          packageName: 'app.zest.assistant',
           versionName: '1.0.0',
           versionCode: 1,
           lastUpdateTime: Date.now(),

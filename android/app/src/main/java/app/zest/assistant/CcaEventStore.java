@@ -1,4 +1,4 @@
-package app.xiaocuicheng.assistant;
+package app.zest.assistant;
 
 import android.content.Context;
 import android.content.SharedPreferences;

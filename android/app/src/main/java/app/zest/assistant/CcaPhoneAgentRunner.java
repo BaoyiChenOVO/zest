@@ -1,4 +1,4 @@
-package app.xiaocuicheng.assistant;
+package app.zest.assistant;
 
 import android.content.Intent;
 import android.content.pm.PackageManager;

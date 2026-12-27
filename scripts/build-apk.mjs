@@ -7,7 +7,7 @@ const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 const androidDir = path.join(root, 'android');
 const distApkDir = path.join(root, 'dist-apk');
 const builtApk = path.join(androidDir, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk');
-const targetApk = path.join(distApkDir, 'XiaoCuiCheng-debug.apk');
+const targetApk = path.join(distApkDir, 'Zest-debug.apk');
 
 const home = os.homedir();
 const defaultJdk = path.join(home, '.local', 'android-toolchain', 'jdk');
@@ -59,4 +59,7 @@ if (!fs.existsSync(builtApk)) {
 fs.mkdirSync(distApkDir, { recursive: true });
 fs.copyFileSync(builtApk, targetApk);
 const sizeMb = (fs.statSync(targetApk).size / (1024 * 1024)).toFixed(2);
-console.log(`[build-apk] SUCCESS: ${targetApk} (${sizeMb} MB)`);
+console.log(`[build-apk] Copied APK to ${targetApk} (${sizeMb} MB)`);
+
+const notesArg = process.argv.slice(2);
+run(process.execPath, [path.join(root, 'scripts', 'release-meta.mjs'), ...notesArg]);

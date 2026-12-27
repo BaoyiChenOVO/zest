@@ -671,6 +671,8 @@ export interface CcaSettings {
   visionModelId?: string;
   memoryAutoSave: boolean;
   maxHistoryTurns: number;
+  updateUrl: string;
+  updateToken: string;
   // Legacy optional fields kept for component type compatibility
   baseUrl: string;
   hubUrl: string;

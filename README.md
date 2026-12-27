@@ -1,4 +1,4 @@
-# 小脆橙（XiaoCuiCheng）
+# Zest（小脆橙）
 
 > **零部署纯手机个人 AI 助手** — 无需电脑、无需服务器、无需 OpenClaw；装一个 APK，填一个 API Key，30 秒拥有会记事、会提醒带伞、能帮你点外卖打车的随身橙子搭档。
 
@@ -14,15 +14,17 @@
 
 ## 包名与共存
 
-- Android 包名：`app.xiaocuicheng.assistant`（可与原版「小钳子」`app.cca.companion` 同机共存）
+- Android 包名：`app.zest.assistant`（可与原版「小钳子」`app.cca.companion` 同机共存）
 - 默认视觉风格：暖奶油橙色主题 + 可爱橙子吉祥物（4 款柑橘系皮肤：元气脆橙 / 清甜柚子 / 晚霞血橙 / 青柠薄荷）
+- **双通道应用内自更新**：在「我 → 更新源设置」同时支持 Tailscale 私有更新源（`https://.../api/app/latest?app=zest`）与 GitHub Releases API（`https://api.github.com/repos/<owner>/<repo>/releases/latest`），下载时自动执行 SHA-256 校验与安装引导。
 
 ## 开发与打包
 
 ```bash
+cp .env.example .env.local  # 可选：私有预填 API Key / MCP / 更新源（已 gitignore）
 npm run typecheck   # TypeScript 检查
 npm run build       # Vite 生产构建
-npm test            # 核心单元测试（模型退化 / 长期记忆 / MCP 协议 / 动作解析）
+npm test            # 核心单元测试（模型退化 / 长期记忆 / MCP 协议 / 双通道更新）
 npm run gen:icons   # 重新生成全密度可爱橙子 PNG 启动图标
-npm run apk:debug   # 同步资源并打包 dist-apk/XiaoCuiCheng-debug.apk
+npm run apk:debug   # 同步资源、写入 latest.json 并打包 dist-apk/Zest-debug.apk
 ```

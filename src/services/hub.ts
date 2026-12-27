@@ -461,7 +461,12 @@ export async function deleteShipment(_settings: HubConn, id: string): Promise<{ 
 
 // ---------- Connectors (direct native HTTP) ----------
 export async function fetchConnectors(_settings: HubConn): Promise<{ items: CloudConnectorItem[] }> {
-  return { items: mergeConnectors(readStore<CloudConnectorItem[]>(KEYS.connectors, [])) };
+  const saved = readStore<CloudConnectorItem[]>(KEYS.connectors, []);
+  const merged = mergeConnectors(saved);
+  if (saved.length === 0) {
+    writeStore(KEYS.connectors, merged);
+  }
+  return { items: merged };
 }
 
 export async function saveConnectors(_settings: HubConn, items: CloudConnectorItem[]): Promise<{ items: CloudConnectorItem[]; mcpSync?: { ok: boolean } }> {
@@ -528,7 +533,12 @@ export async function syncLocationContext(_settings: HubConn, loc: PhoneLocation
 export async function testQWeather(_settings: HubConn, payload: { apiKey?: string; apiHost?: string }): Promise<{ ok: boolean; message: string }> {
   const key = String(payload?.apiKey || '').trim();
   if (!key) return { ok: true, message: '不填 Key 也可使用免费 Open-Meteo 天气提醒！' };
-  const host = (String(payload?.apiHost || '').trim() || 'https://devapi.qweather.com').replace(/\/+$/, '');
+  const rawHost = String(payload?.apiHost || '').trim().replace(/\/+$/, '');
+  const host = !rawHost
+    ? 'https://devapi.qweather.com'
+    : /^https?:\/\//i.test(rawHost)
+      ? rawHost
+      : `https://${rawHost}`;
   const res = await nativeGet(`${host}/v7/weather/now?location=101010100&key=${encodeURIComponent(key)}`);
   try {
     const j = JSON.parse(res.text);

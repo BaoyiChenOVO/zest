@@ -1,8 +1,8 @@
 {
-  "name": "xiaocuicheng",
+  "name": "zest",
   "private": false,
   "version": "1.0.0",
-  "description": "小脆橙 (XiaoCuiCheng) — 零部署纯手机个人 AI 助手：预置多厂商 API、本地长期记忆、原生定时主动推送、720p SoM 无障碍代操作、7 大远程生活 MCP 直连与沙箱微插件",
+  "description": "Zest（小脆橙）— 零部署纯手机个人 AI 助手：预置多厂商 API、本地长期记忆、原生定时主动推送、720p SoM 无障碍代操作、7 大远程生活 MCP 直连与双通道应用内自更新",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -26,6 +26,7 @@
     "test": "node scripts/unit-test.mjs",
     "gen:icons": "node scripts/gen-icons.mjs",
     "cap:sync": "npm run build && npx cap sync android",
+    "release:meta": "node scripts/release-meta.mjs",
     "apk:debug": "node scripts/build-apk.mjs"
   },
   "dependencies": {

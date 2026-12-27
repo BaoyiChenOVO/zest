@@ -60,7 +60,7 @@ import {
 import { ProactiveSettingsView } from './ProactiveSettingsView';
 import { SegmentedControl } from './SegmentedControl';
 
-export type ProfileView = 'root' | 'memory' | 'proactive' | 'connectors' | 'phoneAgent';
+export type ProfileView = 'root' | 'memory' | 'proactive' | 'connectors' | 'phoneAgent' | 'update';
 
 interface ProfileSheetProps {
   open: boolean;
@@ -139,6 +139,10 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
   const [paCustomModel, setPaCustomModel] = useState(settings.phoneAgentCustomModel || '');
   const [paProtocol, setPaProtocol] = useState<PhoneAgentProtocol>(settings.phoneAgentProtocol || 'auto');
 
+  // Update source state
+  const [updUrl, setUpdUrl] = useState(settings.updateUrl || '');
+  const [updToken, setUpdToken] = useState(settings.updateToken || '');
+
   // Connectors state
   const [expandedConnId, setExpandedConnId] = useState<string | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>('全部');
@@ -156,6 +160,8 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
     setPaApiKey(settings.phoneAgentApiKey || '');
     setPaCustomModel(settings.phoneAgentCustomModel || '');
     setPaProtocol(settings.phoneAgentProtocol || 'auto');
+    setUpdUrl(settings.updateUrl || '');
+    setUpdToken(settings.updateToken || '');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, props.initialView]);
 
@@ -175,6 +181,7 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
     proactive: '主动提醒与关怀',
     connectors: '连接器与 7 大 MCP',
     phoneAgent: '代操作视觉模型',
+    update: '应用内更新设置',
   };
 
   const phoneAgentSummary = (() => {
@@ -226,7 +233,7 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
             <div className="cca-card p-4 flex items-center gap-3.5">
               <CompanionOrb size="md" skin={settings.orbSkin} mood="happy" showFace={settings.companionFace} />
               <div className="min-w-0 flex-1">
-                <div className="font-semibold text-[var(--text)] text-[16px]">小脆橙 · 纯手机模式</div>
+                <div className="font-semibold text-[var(--text)] text-[16px]">Zest · 小脆橙</div>
                 <div className="t-meta text-[12px] mt-0.5">
                   免服务器 · {memory.facts.length} 条本地记忆 · {memory.episodes.length} 段过往回忆
                 </div>
@@ -301,6 +308,48 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
                 </span>
                 <ChevronRight size={16} className="text-[var(--text-faint)]" />
               </button>
+              <button
+                type="button"
+                className="w-full px-4 py-3.5 bg-transparent border-0 flex items-center justify-between text-left cca-card-press"
+                onClick={() => {
+                  if (props.hasUpdate && props.remoteUpdate?.available) {
+                    props.onInstallUpdate();
+                  } else {
+                    props.onCheckUpdate();
+                  }
+                }}
+              >
+                <span className="flex items-center gap-3 font-medium text-[var(--text)]">
+                  <Download size={18} className={props.hasUpdate ? 'text-[var(--amber)]' : 'text-[var(--text-muted)]'} />
+                  <span>
+                    {props.updateProgress?.status === 'downloading'
+                      ? `下载中 ${props.updateProgress.percent}%`
+                      : props.updateProgress?.status === 'verifying'
+                        ? '校验安装包…'
+                        : props.updateProgress?.status === 'installing'
+                          ? '正在打开安装器…'
+                          : props.hasUpdate
+                            ? `下载并更新 v${props.remoteUpdate?.versionName || ''}`
+                            : props.updateChecking
+                              ? '检查更新中…'
+                              : '检查更新'}
+                  </span>
+                </span>
+                <span className="t-meta text-[12px]">
+                  {props.hasUpdate ? '有新版本' : `v${props.appInfo?.versionName || '1.0.0'}`}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="w-full px-4 py-3.5 bg-transparent border-0 flex items-center justify-between text-left cca-card-press"
+                onClick={() => navigateView('update')}
+              >
+                <span className="flex items-center gap-3 font-medium text-[var(--text)]">
+                  <Save size={18} className="text-[var(--text-muted)]" />
+                  更新源设置
+                </span>
+                <ChevronRight size={16} className="text-[var(--text-faint)]" />
+              </button>
             </div>
 
             {/* Citrus Mascot Skin Picker */}
@@ -343,7 +392,7 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
             </div>
 
             <div className="text-center text-[11px] text-[var(--text-faint)] pt-1">
-              小脆橙 v{props.appInfo?.versionName || '1.0.0'} · 数据与 API Key 均仅保存在你的手机本地
+              Zest（小脆橙）v{props.appInfo?.versionName || '1.0.0'} · 数据与 API Key 均仅保存在你的手机本地
             </div>
           </div>
         )}
@@ -843,6 +892,62 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
             <button type="submit" className="cca-btn-primary w-full py-2.5">
               保存设置
             </button>
+          </form>
+        )}
+
+        {/* IN-APP UPDATE SOURCE */}
+        {view === 'update' && (
+          <form
+            className="flex flex-col gap-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              onUpdateSettings({
+                updateUrl: updUrl.trim(),
+                updateToken: updToken.trim(),
+              });
+              onToast('已保存更新源设置');
+              navigateView('root');
+            }}
+          >
+            <div className="cca-card p-3.5 text-[12.5px] text-[var(--text-muted)] leading-relaxed">
+              同时支持两种更新通道：<br />
+              1. <b>私有 Tailscale 通道</b>（专属包默认预填）：<code>https://.../api/app/latest?app=zest</code><br />
+              2. <b>GitHub Releases 通道</b>：<code>https://api.github.com/repos/用户名/仓库名/releases/latest</code>
+            </div>
+            <label className="flex flex-col gap-1">
+              <span className="t-meta">更新源 URL</span>
+              <input
+                className="cca-field text-[13px]"
+                placeholder="https://.../api/app/latest?app=zest"
+                value={updUrl}
+                onChange={(e) => setUpdUrl(e.target.value)}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="t-meta">鉴权 Token（公开 GitHub 仓库可留空）</span>
+              <input
+                type="password"
+                className="cca-field text-[13px]"
+                placeholder="私有更新源 Bearer Token"
+                value={updToken}
+                onChange={(e) => setUpdToken(e.target.value)}
+              />
+            </label>
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                className="cca-btn-ghost flex-1 py-2.5"
+                onClick={() => {
+                  onUpdateSettings({ updateUrl: updUrl.trim(), updateToken: updToken.trim() });
+                  props.onCheckUpdate();
+                }}
+              >
+                立即检查更新
+              </button>
+              <button type="submit" className="cca-btn-primary flex-1 py-2.5">
+                保存
+              </button>
+            </div>
           </form>
         )}
       </div>

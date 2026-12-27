@@ -61,6 +61,7 @@ import {
   saveMemoryStore,
   summarizeConversationLocally,
 } from './services/memoryEngine';
+import { checkForAppUpdate, isRemoteNewer, type ParsedAppUpdate } from './services/updater';
 import type {
   CalendarEventItem,
   CapturedEvent,
@@ -84,6 +85,7 @@ import type {
   ProactiveStatus,
   SharedItem,
   ThinkingStep,
+  UpdateProgressEvent,
 } from './types/cca';
 
 const SETTINGS_KEY = 'xcc.settings.v1';
@@ -138,6 +140,9 @@ export const App: React.FC = () => {
 
   // Domain state
   const [appInfo, setAppInfo] = useState<CcaAppInfo | null>(null);
+  const [remoteUpdate, setRemoteUpdate] = useState<ParsedAppUpdate | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [permissions, setPermissions] = useState<PermissionsStatus>(DEFAULT_PERMS);
   const [events, setEvents] = useState<CapturedEvent[]>([]);
   const [calendarEvents, setCalendarEvents] = useState<CalendarEventItem[]>([]);
@@ -234,6 +239,60 @@ export const App: React.FC = () => {
     setCalendarEvents(cal.items || []);
   }, []);
 
+  const checkForUpdate = useCallback(async (manual = false) => {
+    if (!settingsRef.current.updateUrl?.trim()) {
+      if (manual) showToast('请先在「我 → 更新源设置」填写更新地址');
+      return;
+    }
+    if (manual) setUpdateChecking(true);
+    try {
+      const [info, res] = await Promise.all([
+        ccaBridge.getAppInfo().catch(() => null),
+        checkForAppUpdate(settingsRef.current),
+      ]);
+      if (info) setAppInfo(info);
+      if (res.ok) {
+        setRemoteUpdate(res.update);
+        if (manual) {
+          if (!res.update.available) showToast('当前暂无可用安装包');
+          else showToast(isRemoteNewer(info, res.update) ? `发现新版本 v${res.update.versionName}` : '已是最新版本');
+        }
+      } else if (manual) {
+        showToast(res.error || '检查更新失败');
+      }
+    } finally {
+      if (manual) setUpdateChecking(false);
+    }
+  }, [showToast]);
+
+  const handleInstallUpdate = useCallback(async () => {
+    let target = remoteUpdate;
+    if (settingsRef.current.updateUrl?.trim()) {
+      const fresh = await checkForAppUpdate(settingsRef.current);
+      if (fresh.ok && fresh.update.available) {
+        target = fresh.update;
+        setRemoteUpdate(fresh.update);
+      }
+    }
+    const url = target?.downloadUrl || '';
+    if (!target?.available || !url) {
+      showToast('未找到可下载的 APK 更新包');
+      return;
+    }
+    setUpdateProgress({ status: 'downloading', percent: 0, received: 0, total: target.size || 0 });
+    const res = await ccaBridge.downloadAndInstallApk({
+      url,
+      token: url.includes('api.github.com') || url.includes('github.com') ? '' : (settingsRef.current.updateToken || '').trim(),
+      expectedSha256: target.sha256,
+    });
+    if (!res.ok) {
+      setUpdateProgress(null);
+      showToast(res.message || '下载更新失败');
+    } else {
+      window.setTimeout(() => setUpdateProgress(null), 1500);
+    }
+  }, [remoteUpdate, showToast]);
+
   // Boot & native listeners
   useEffect(() => {
     refreshAllLocal();
@@ -247,8 +306,16 @@ export const App: React.FC = () => {
       saveProactiveConfig(settingsRef.current, res.config).catch(() => {});
     }).catch(() => {});
 
+    // Silent in-app update check on launch when updateUrl is configured
+    if (settingsRef.current.updateUrl?.trim()) {
+      checkForUpdate(false).catch(() => {});
+    }
+
     const handles: Array<{ remove: () => Promise<void> }> = [];
     (async () => {
+      handles.push(await ccaBridge.addListener('updateProgress', (ev) => {
+        setUpdateProgress(ev);
+      }));
       handles.push(await ccaBridge.addListener('capturedEvent', (ev) => {
         setEvents((prev) => [ev, ...prev].slice(0, 60));
       }));
@@ -511,7 +578,7 @@ export const App: React.FC = () => {
           )}
           <div className="min-w-0">
             <div className="font-semibold text-[16px] text-[var(--text)] leading-tight truncate">
-              {activePlugin ? activePlugin.name : '小脆橙'}
+              {activePlugin ? activePlugin.name : 'Zest · 小脆橙'}
             </div>
             {!activePlugin && (
               <button
@@ -1084,12 +1151,12 @@ export const App: React.FC = () => {
         activeModelLabel={activeModelLabel}
         onOpenModelPicker={() => { setProfileOpen(false); setModelPickerOpen(true); }}
         appInfo={appInfo}
-        remoteUpdate={null}
-        hasUpdate={false}
-        updateChecking={false}
-        updateProgress={null}
-        onCheckUpdate={() => {}}
-        onInstallUpdate={() => {}}
+        remoteUpdate={remoteUpdate}
+        hasUpdate={isRemoteNewer(appInfo, remoteUpdate)}
+        updateChecking={updateChecking}
+        updateProgress={updateProgress}
+        onCheckUpdate={() => void checkForUpdate(true)}
+        onInstallUpdate={() => void handleInstallUpdate()}
         onClose={() => setProfileOpen(false)}
         onToast={showToast}
       />

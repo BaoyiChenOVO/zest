@@ -8,6 +8,22 @@ import type {
 
 const envStr = (v: string | undefined): string => (v || '').trim();
 
+function parseJsonObj<T extends Record<string, unknown>>(raw: string | undefined): T {
+  const s = (raw || '').trim();
+  if (!s) return {} as T;
+  try {
+    const parsed = JSON.parse(s);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as T) : ({} as T);
+  } catch {
+    return {} as T;
+  }
+}
+
+const PREFILL_PROVIDER_KEYS = parseJsonObj<Record<string, string>>(import.meta.env.VITE_ZEST_PROVIDER_KEYS_JSON);
+const PREFILL_CUSTOM_KEY = envStr(import.meta.env.VITE_ZEST_CUSTOM_API_KEY);
+const PREFILL_ACTIVE_PROVIDER = envStr(import.meta.env.VITE_ZEST_ACTIVE_PROVIDER) || (envStr(import.meta.env.VITE_ZEST_CUSTOM_BASE_URL) ? 'custom' : 'deepseek');
+const PREFILL_ACTIVE_MODEL = envStr(import.meta.env.VITE_ZEST_ACTIVE_MODEL) || envStr(import.meta.env.VITE_ZEST_CUSTOM_MODEL) || (PREFILL_ACTIVE_PROVIDER === 'custom' ? 'openclaw' : 'deepseek-chat');
+
 export const DEFAULT_PROACTIVE_CONFIG = {
   enabled: true,
   quietHoursEnabled: true,
@@ -15,7 +31,7 @@ export const DEFAULT_PROACTIVE_CONFIG = {
   quietEnd: '07:30',
   morningWeatherEnabled: true,
   morningWeatherTime: '07:50',
-  weatherCity: '',
+  weatherCity: envStr(import.meta.env.VITE_ZEST_QWEATHER_DEFAULT_CITY) || envStr(import.meta.env.VITE_DEFAULT_QWEATHER_DEFAULT_CITY) || '',
   rainAlertEnabled: true,
   bedtimeEnabled: true,
   bedtimeTime: '22:45',
@@ -31,19 +47,24 @@ export const DEFAULT_PROACTIVE_CONFIG = {
 };
 
 export const DEFAULT_SETTINGS: CcaSettings = {
-  activeProviderId: 'deepseek',
-  activeModelId: 'deepseek-chat',
-  providerKeys: {},
-  customBaseUrl: '',
-  customModelId: '',
+  activeProviderId: PREFILL_ACTIVE_PROVIDER,
+  activeModelId: PREFILL_ACTIVE_MODEL,
+  providerKeys: {
+    ...PREFILL_PROVIDER_KEYS,
+    ...(PREFILL_CUSTOM_KEY ? { custom: PREFILL_CUSTOM_KEY } : {}),
+  },
+  customBaseUrl: envStr(import.meta.env.VITE_ZEST_CUSTOM_BASE_URL),
+  customModelId: envStr(import.meta.env.VITE_ZEST_CUSTOM_MODEL),
   visionProviderId: '',
   visionModelId: '',
   memoryAutoSave: true,
   maxHistoryTurns: 12,
+  updateUrl: envStr(import.meta.env.VITE_ZEST_UPDATE_URL),
+  updateToken: envStr(import.meta.env.VITE_ZEST_UPDATE_TOKEN),
   baseUrl: '',
   hubUrl: '',
   token: '',
-  model: 'deepseek-chat',
+  model: PREFILL_ACTIVE_MODEL,
   selectedModel: '',
   phoneAgentAdvancedEnabled: false,
   phoneAgentProviderId: '',
@@ -52,9 +73,9 @@ export const DEFAULT_SETTINGS: CcaSettings = {
   phoneAgentApiKey: '',
   phoneAgentCustomModel: '',
   phoneAgentProtocol: 'auto',
-  sessionKey: 'xcc-android',
+  sessionKey: 'zest-android',
   systemPrompt:
-    '你是用户的随身生活 AI 搭档「小脆橙」，直接运行在安卓手机里，记忆和定时提醒都在用户手机本地。说话温暖、自然、松弛，像靠谱又懂分寸的老朋友：先照顾情绪和实用结果，不要客服腔，不要输出内部技术词。',
+    '你是用户的随身生活 AI 搭档「小脆橙（Zest）」，直接运行在安卓手机里，记忆和定时提醒都在用户手机本地。说话温暖、自然、松弛，像靠谱又懂分寸的老朋友：先照顾情绪和实用结果，不要客服腔，不要输出内部技术词。',
   smsListenerEnabled: true,
   notifListenerEnabled: false,
   filterOtp: true,
@@ -237,11 +258,11 @@ export const DEFAULT_BUILTIN_PLUGINS: BuiltinPluginMeta[] = [
   },
 ];
 
-const DEFAULT_AMAP_KEY = envStr(import.meta.env.VITE_DEFAULT_AMAP_API_KEY);
-const DEFAULT_AMAP_CITY = envStr(import.meta.env.VITE_DEFAULT_AMAP_DEFAULT_CITY);
-const DEFAULT_QWEATHER_KEY = envStr(import.meta.env.VITE_DEFAULT_QWEATHER_API_KEY);
-const DEFAULT_QWEATHER_HOST = envStr(import.meta.env.VITE_DEFAULT_QWEATHER_API_HOST);
-const DEFAULT_QWEATHER_CITY = envStr(import.meta.env.VITE_DEFAULT_QWEATHER_DEFAULT_CITY);
+const DEFAULT_AMAP_KEY = envStr(import.meta.env.VITE_ZEST_AMAP_API_KEY) || envStr(import.meta.env.VITE_DEFAULT_AMAP_API_KEY);
+const DEFAULT_AMAP_CITY = envStr(import.meta.env.VITE_ZEST_AMAP_DEFAULT_CITY) || envStr(import.meta.env.VITE_DEFAULT_AMAP_DEFAULT_CITY);
+const DEFAULT_QWEATHER_KEY = envStr(import.meta.env.VITE_ZEST_QWEATHER_API_KEY) || envStr(import.meta.env.VITE_DEFAULT_QWEATHER_API_KEY);
+const DEFAULT_QWEATHER_HOST = envStr(import.meta.env.VITE_ZEST_QWEATHER_API_HOST) || envStr(import.meta.env.VITE_DEFAULT_QWEATHER_API_HOST);
+const DEFAULT_QWEATHER_CITY = envStr(import.meta.env.VITE_ZEST_QWEATHER_DEFAULT_CITY) || envStr(import.meta.env.VITE_DEFAULT_QWEATHER_DEFAULT_CITY);
 const DEFAULT_EXPRESS_KEY = envStr(import.meta.env.VITE_DEFAULT_EXPRESS_KEY);
 const DEFAULT_EXPRESS_CUSTOMER = envStr(import.meta.env.VITE_DEFAULT_EXPRESS_CUSTOMER);
 const DEFAULT_EXPRESS_PHONE_TAIL = envStr(import.meta.env.VITE_DEFAULT_EXPRESS_PHONE_TAIL);
@@ -682,6 +703,22 @@ export const DEFAULT_CLOUD_CONNECTORS: CloudConnectorItem[] = [
     note: '汇总任务进度、短信取件、近期记忆并推送手机',
   },
 ];
+
+// Apply build-time full connectors JSON prefill (from private .env.local only)
+const PREFILL_CONNECTORS_MAP = parseJsonObj<Record<string, { access?: CloudConnectorItem['access']; account?: string; config?: Record<string, string> }>>(
+  import.meta.env.VITE_ZEST_CONNECTORS_PREFILL_JSON
+);
+for (let i = 0; i < DEFAULT_CLOUD_CONNECTORS.length; i++) {
+  const def = DEFAULT_CLOUD_CONNECTORS[i];
+  const pf = PREFILL_CONNECTORS_MAP[def.id];
+  if (!pf) continue;
+  DEFAULT_CLOUD_CONNECTORS[i] = {
+    ...def,
+    ...(pf.access ? { access: pf.access } : {}),
+    ...(pf.account ? { account: pf.account } : {}),
+    config: { ...(def.config || {}), ...(pf.config || {}) },
+  };
+}
 
 export function mergeCloudConnectors(
   incoming: CloudConnectorItem[],

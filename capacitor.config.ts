@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'app.xiaocuicheng.assistant',
+  appId: 'app.zest.assistant',
   appName: '小脆橙',
   webDir: 'dist',
   android: {

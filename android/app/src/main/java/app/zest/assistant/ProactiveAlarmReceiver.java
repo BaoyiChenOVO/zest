@@ -1,4 +1,4 @@
-package app.xiaocuicheng.assistant;
+package app.zest.assistant;
 
 import android.app.AlarmManager;
 import android.app.PendingIntent;
@@ -42,7 +42,7 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
     private static final String KEY_LAST_LNG = "last_lng";
     private static final String KEY_LAST_RAIN_ALERT_AT = "last_rain_alert_at";
 
-    public static final String ACTION_TRIGGER = "app.xiaocuicheng.PROACTIVE_TRIGGER";
+    public static final String ACTION_TRIGGER = "app.zest.PROACTIVE_TRIGGER";
     public static final String EXTRA_SCENE = "scene";
     public static final String EXTRA_REMINDER_ID = "reminder_id";
     public static final String EXTRA_TITLE = "title";
@@ -397,6 +397,7 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
         String qwHost = sp.getString(KEY_QWEATHER_HOST, "").trim().replaceAll("/+$", "");
         if (!qwKey.isEmpty() && Double.isFinite(lat) && Double.isFinite(lng) && (lat != 0.0 || lng != 0.0)) {
             if (qwHost.isEmpty()) qwHost = "https://devapi.qweather.com";
+            else if (!qwHost.startsWith("http://") && !qwHost.startsWith("https://")) qwHost = "https://" + qwHost;
             WeatherSummary qw = fetchQWeather(qwHost, qwKey, lat, lng, cityLabel);
             if (qw != null) return qw;
         }

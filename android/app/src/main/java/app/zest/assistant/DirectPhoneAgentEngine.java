@@ -1,4 +1,4 @@
-package app.xiaocuicheng.assistant;
+package app.zest.assistant;
 
 import org.json.JSONArray;
 import org.json.JSONObject;

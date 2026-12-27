@@ -187,6 +187,36 @@ async function main() {
     assert.equal(parsed[0].type, 'memory_save');
     assert.equal(parsed[1].type, 'plugin_save');
 
+    // 5. Test dual-channel app updater payload parsing (Hub ?app=zest + GitHub Releases)
+    const updaterStub = path.join(tmpDir, 'src/services/updater.ts');
+    const updaterPath = await transpileModule('src/services/updater.ts', tmpDir, [
+      ["'../bridge/ccaBridge'", "'../bridge/ccaBridge.mjs'"],
+    ]);
+    const updater = await import(pathToFileURL(updaterPath).href);
+
+    const hubUpd = updater.parseUpdatePayload(
+      JSON.stringify({ available: true, versionName: '1.1.0', versionCode: 2, sha256: 'abc123', downloadPath: '/api/app/apk?app=zest&v=2' }),
+      'https://my-host.ts.net:8443/api/app/latest?app=zest'
+    );
+    assert.equal(hubUpd.available, true);
+    assert.equal(hubUpd.downloadUrl, 'https://my-host.ts.net:8443/api/app/apk?app=zest&v=2');
+    assert.equal(updater.isRemoteNewer({ versionName: '1.0.0', versionCode: 1, lastUpdateTime: 0 }, hubUpd), true);
+
+    const ghUpd = updater.parseUpdatePayload(
+      JSON.stringify({
+        tag_name: 'v1.2.0',
+        body: 'New Zest release',
+        published_at: '2026-12-28T00:00:00Z',
+        assets: [{ name: 'Zest-v1.2.0.apk', browser_download_url: 'https://github.com/example/zest/releases/download/v1.2.0/Zest-v1.2.0.apk', size: 4200000, digest: 'sha256:deadbeef' }],
+      }),
+      'https://api.github.com/repos/example/zest/releases/latest'
+    );
+    assert.equal(ghUpd.available, true);
+    assert.equal(ghUpd.source, 'github');
+    assert.equal(ghUpd.versionName, '1.2.0');
+    assert.equal(ghUpd.sha256, 'deadbeef');
+    assert.equal(updater.isRemoteNewer({ versionName: '1.0.0', versionCode: 1, lastUpdateTime: 0 }, ghUpd), true);
+
     console.log('ALL_UNIT_TESTS_PASSED');
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
