@@ -3,6 +3,8 @@ package app.zest.assistant;
 import android.Manifest;
 import android.app.AlarmManager;
 import android.app.PendingIntent;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -27,10 +29,14 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.AlarmClock;
 import android.provider.CalendarContract;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.provider.Telephony;
 import android.text.TextUtils;
+import android.view.HapticFeedbackConstants;
+import android.view.View;
 
+import androidx.activity.result.ActivityResult;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
@@ -40,6 +46,7 @@ import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
@@ -77,7 +84,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
         @Permission(alias = "notifications", strings = {Manifest.permission.POST_NOTIFICATIONS}),
         @Permission(alias = "sms", strings = {Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS}),
         @Permission(alias = "calendar", strings = {Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR}),
-        @Permission(alias = "location", strings = {Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION})
+        @Permission(alias = "location", strings = {Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}),
+        @Permission(alias = "camera", strings = {Manifest.permission.CAMERA})
     }
 )
 public class CcaBridgePlugin extends Plugin {
@@ -85,6 +93,7 @@ public class CcaBridgePlugin extends Plugin {
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final ConcurrentHashMap<String, AtomicBoolean> activeAborts = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, HttpURLConnection> activeConns = new ConcurrentHashMap<>();
+    private Uri pendingCameraUri = null;
 
     @Override
     public void load() {
@@ -156,6 +165,23 @@ public class CcaBridgePlugin extends Plugin {
         CcaBridgePlugin plugin = INSTANCE.get();
         if (plugin != null) {
             plugin.notifyListeners("phoneAgentStatus", toJSObject(status), true);
+        }
+    }
+
+    public static void emitScreenCaptureReady(JSONObject capture) {
+        CcaBridgePlugin plugin = INSTANCE.get();
+        if (plugin != null) {
+            plugin.notifyListeners("screenCaptureReady", toJSObject(capture), true);
+        }
+    }
+
+    public static void emitLedgerChanged(String action, String entryId) {
+        CcaBridgePlugin plugin = INSTANCE.get();
+        if (plugin != null) {
+            JSObject data = new JSObject();
+            data.put("action", action);
+            if (entryId != null) data.put("entryId", entryId);
+            plugin.notifyListeners("ledgerChanged", data, true);
         }
     }
 
@@ -1807,7 +1833,8 @@ public class CcaBridgePlugin extends Plugin {
 
                 int code = conn.getResponseCode();
                 InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
-                String text = readStreamLimited(is, 512 * 1024);
+                String contentType = conn.getContentType();
+                String text = readStreamLimited(is, 512 * 1024, contentType);
 
                 JSObject respHeaders = new JSObject();
                 Map<String, List<String>> hdrs = conn.getHeaderFields();
@@ -1837,7 +1864,7 @@ public class CcaBridgePlugin extends Plugin {
         });
     }
 
-    private static String readStreamLimited(InputStream is, int maxBytes) {
+    private static String readStreamLimited(InputStream is, int maxBytes, String contentType) {
         if (is == null) return "";
         try {
             byte[] buf = new byte[8192];
@@ -1851,10 +1878,46 @@ public class CcaBridgePlugin extends Plugin {
                 out.write(buf, 0, take);
                 total += take;
             }
-            return out.toString("UTF-8");
+            byte[] raw = out.toByteArray();
+            String charset = detectCharset(contentType, raw);
+            try {
+                return new String(raw, charset);
+            } catch (Exception ignored) {
+                return new String(raw, StandardCharsets.UTF_8);
+            }
         } catch (Exception e) {
             return "";
         }
+    }
+
+    private static String detectCharset(String contentType, byte[] raw) {
+        if (contentType != null) {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("charset=[\"']?([a-zA-Z0-9._-]+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(contentType);
+            if (m.find()) {
+                return normalizeCharset(m.group(1));
+            }
+        }
+        int headLen = Math.min(raw.length, 4096);
+        if (headLen > 0) {
+            String head = new String(raw, 0, headLen, StandardCharsets.ISO_8859_1);
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("<meta[^>]+charset=[\"']?([a-zA-Z0-9._-]+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(head);
+            if (m.find()) {
+                return normalizeCharset(m.group(1));
+            }
+        }
+        return "UTF-8";
+    }
+
+    private static String normalizeCharset(String name) {
+        if (name == null) return "UTF-8";
+        String n = name.trim().toUpperCase(java.util.Locale.ROOT);
+        if (n.equals("GB2312") || n.equals("GBK") || n.equals("GB18030")) return "GB18030";
+        if (n.equals("UTF8") || n.equals("UTF-8")) return "UTF-8";
+        return name.trim();
     }
 
     // ------------------------------------------------------------------
@@ -2080,5 +2143,498 @@ public class CcaBridgePlugin extends Plugin {
             } catch (Exception ignored) {}
         }
         call.resolve();
+    }
+
+    // ------------------------------------------------------------------
+    // Native SQLite + FTS5 Store (Memory + Ledger)
+    // ------------------------------------------------------------------
+
+    @PluginMethod
+    public void dbGetMemoryStore(PluginCall call) {
+        executor.execute(() -> {
+            JSONObject store = ZestSqliteStore.getInstance(getContext()).getMemoryStore();
+            call.resolve(toJSObject(store));
+        });
+    }
+
+    @PluginMethod
+    public void dbUpsertMemoryFact(PluginCall call) {
+        JSObject fact = call.getObject("fact", null);
+        executor.execute(() -> {
+            if (fact != null) {
+                ZestSqliteStore.getInstance(getContext()).upsertMemoryFact(fact);
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", fact != null);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void dbDeleteMemoryFact(PluginCall call) {
+        String id = call.getString("id", "");
+        String query = call.getString("query", "");
+        executor.execute(() -> {
+            int removed = ZestSqliteStore.getInstance(getContext()).deleteMemoryFact(id, query);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("removedCount", removed);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void dbAppendEpisode(PluginCall call) {
+        JSObject ep = call.getObject("episode", null);
+        executor.execute(() -> {
+            if (ep != null) {
+                ZestSqliteStore.getInstance(getContext()).appendEpisode(ep);
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", ep != null);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void dbSaveMemoryMeta(PluginCall call) {
+        String userProfile = call.hasOption("userProfile") ? call.getString("userProfile", "") : null;
+        String soulPersona = call.hasOption("soulPersona") ? call.getString("soulPersona", "") : null;
+        boolean markMigrated = call.getBoolean("markMigrated", false);
+        executor.execute(() -> {
+            ZestSqliteStore.getInstance(getContext()).saveMemoryMeta(userProfile, soulPersona, markMigrated);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void dbImportMemoryStore(PluginCall call) {
+        JSObject store = call.getObject("store", null);
+        boolean replaceAll = call.getBoolean("replaceAll", false);
+        executor.execute(() -> {
+            if (store != null) {
+                ZestSqliteStore.getInstance(getContext()).importMemoryStore(store, replaceAll);
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", store != null);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void dbSearchMemory(PluginCall call) {
+        String query = call.getString("query", "");
+        int limit = call.getInt("limit", 8);
+        executor.execute(() -> {
+            JSONObject res = ZestSqliteStore.getInstance(getContext()).searchMemory(query, limit);
+            call.resolve(toJSObject(res));
+        });
+    }
+
+    @PluginMethod
+    public void dbGetStats(PluginCall call) {
+        executor.execute(() -> {
+            JSONObject stats = ZestSqliteStore.getInstance(getContext()).getStats();
+            call.resolve(toJSObject(stats));
+        });
+    }
+
+    @PluginMethod
+    public void dbAddLedgerEntry(PluginCall call) {
+        JSObject entry = call.getObject("entry", null);
+        boolean dedup = call.getBoolean("dedup", true);
+        executor.execute(() -> {
+            if (entry == null) {
+                JSObject err = new JSObject();
+                err.put("ok", false);
+                call.resolve(err);
+                return;
+            }
+            JSONObject res = ZestSqliteStore.getInstance(getContext()).addLedgerEntry(entry, dedup);
+            call.resolve(toJSObject(res));
+        });
+    }
+
+    @PluginMethod
+    public void dbUpdateLedgerEntry(PluginCall call) {
+        String id = call.getString("id", "");
+        JSObject patch = call.getObject("patch", new JSObject());
+        executor.execute(() -> {
+            boolean ok = ZestSqliteStore.getInstance(getContext()).updateLedgerEntry(id, patch);
+            JSObject ret = new JSObject();
+            ret.put("ok", ok);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void dbDeleteLedgerEntry(PluginCall call) {
+        String id = call.getString("id", "");
+        executor.execute(() -> {
+            boolean ok = ZestSqliteStore.getInstance(getContext()).deleteLedgerEntry(id);
+            JSObject ret = new JSObject();
+            ret.put("ok", ok);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void dbQueryLedger(PluginCall call) {
+        long startMs = call.getLong("startMs", 0L);
+        long endMs = call.getLong("endMs", 0L);
+        String category = call.getString("category", "");
+        String direction = call.getString("direction", "");
+        String keyword = call.getString("keyword", "");
+        int limit = call.getInt("limit", 200);
+        executor.execute(() -> {
+            JSONArray items = ZestSqliteStore.getInstance(getContext())
+                .queryLedger(startMs, endMs, category, direction, keyword, limit);
+            JSObject ret = new JSObject();
+            ret.put("items", toJSArray(items));
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void dbGetLedgerSummary(PluginCall call) {
+        long startMs = call.getLong("startMs", 0L);
+        long endMs = call.getLong("endMs", 0L);
+        executor.execute(() -> {
+            JSONObject summary = ZestSqliteStore.getInstance(getContext()).getLedgerSummary(startMs, endMs);
+            call.resolve(toJSObject(summary));
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // Phase 2: Offline Chinese OCR, PDF Extractor, Camera/Gallery Picker & Quick Tile
+    // ------------------------------------------------------------------
+
+    @PluginMethod
+    public void recognizeText(PluginCall call) {
+        String dataUrl = call.getString("dataUrl", "");
+        executor.execute(() -> {
+            ZestOcrHelper.OcrResult res = ZestOcrHelper.recognizeBase64(dataUrl);
+            call.resolve(toJSObject(res.toJson()));
+        });
+    }
+
+    @PluginMethod
+    public void extractPdfText(PluginCall call) {
+        String dataUrl = call.getString("dataUrl", "");
+        String uriStr = call.getString("uri", "");
+        int maxPages = call.getInt("maxPages", 25);
+        executor.execute(() -> {
+            JSONObject res;
+            if (uriStr != null && !uriStr.trim().isEmpty()) {
+                res = ZestPdfExtractor.extractFromUri(getContext(), Uri.parse(uriStr.trim()), maxPages, 18000);
+            } else {
+                res = ZestPdfExtractor.extractFromBase64(getContext(), dataUrl, maxPages, 18000);
+            }
+            call.resolve(toJSObject(res));
+        });
+    }
+
+    @PluginMethod
+    public void pickMedia(PluginCall call) {
+        String source = call.getString("source", "gallery");
+        boolean multiple = call.getBoolean("multiple", false);
+        if ("camera".equals(source)) {
+            if (getPermissionState("camera") != PermissionState.GRANTED) {
+                requestPermissionForAlias("camera", call, "cameraPermForPickCallback");
+                return;
+            }
+            launchCameraIntent(call);
+            return;
+        }
+        if ("file".equals(source)) {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/pdf", "text/plain", "text/markdown", "application/json"});
+            startActivityForResult(call, intent, "filePickedCallback");
+            return;
+        }
+        // gallery: Android 13+ Photo Picker (zero storage permission needed)
+        Intent intent;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent = new Intent(MediaStore.ACTION_PICK_IMAGES);
+            intent.setType("image/*");
+            if (multiple) {
+                intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, 4);
+            }
+        } else {
+            intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("image/*");
+            if (multiple) {
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            }
+        }
+        startActivityForResult(call, intent, "galleryPickedCallback");
+    }
+
+    @PermissionCallback
+    private void cameraPermForPickCallback(PluginCall call) {
+        if (getPermissionState("camera") == PermissionState.GRANTED) {
+            launchCameraIntent(call);
+        } else {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("cancelled", true);
+            ret.put("attachments", new JSArray());
+            ret.put("error", "未授予相机权限");
+            call.resolve(ret);
+        }
+    }
+
+    private void launchCameraIntent(PluginCall call) {
+        try {
+            File camDir = new File(getContext().getCacheDir(), "camera");
+            if (!camDir.exists()) camDir.mkdirs();
+            File photoFile = new File(camDir, "zest_" + System.currentTimeMillis() + ".jpg");
+            Uri photoUri = FileProvider.getUriForFile(
+                getContext(),
+                getContext().getPackageName() + ".fileprovider",
+                photoFile
+            );
+            pendingCameraUri = photoUri;
+            Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            intent.putExtra(MediaStore.EXTRA_OUTPUT, photoUri);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            startActivityForResult(call, intent, "cameraCapturedCallback");
+        } catch (Exception e) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("attachments", new JSArray());
+            ret.put("error", e.getMessage() != null ? e.getMessage() : "无法启动相机");
+            call.resolve(ret);
+        }
+    }
+
+    @ActivityCallback
+    private void cameraCapturedCallback(PluginCall call, ActivityResult result) {
+        final Uri uri = pendingCameraUri;
+        pendingCameraUri = null;
+        if (result == null || result.getResultCode() != android.app.Activity.RESULT_OK || uri == null) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("cancelled", true);
+            ret.put("attachments", new JSArray());
+            call.resolve(ret);
+            return;
+        }
+        executor.execute(() -> {
+            JSONObject att = ZestImageHelper.buildImageAttachment(getContext(), uri, "photo.jpg", true);
+            JSArray arr = new JSArray();
+            if (att != null) arr.put(toJSObject(att));
+            JSObject ret = new JSObject();
+            ret.put("ok", arr.length() > 0);
+            ret.put("attachments", arr);
+            call.resolve(ret);
+        });
+    }
+
+    @ActivityCallback
+    private void galleryPickedCallback(PluginCall call, ActivityResult result) {
+        if (result == null || result.getResultCode() != android.app.Activity.RESULT_OK || result.getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("cancelled", true);
+            ret.put("attachments", new JSArray());
+            call.resolve(ret);
+            return;
+        }
+        final Intent data = result.getData();
+        final ArrayList<Uri> uris = new ArrayList<>();
+        if (data.getClipData() != null) {
+            int n = Math.min(4, data.getClipData().getItemCount());
+            for (int i = 0; i < n; i++) {
+                Uri u = data.getClipData().getItemAt(i).getUri();
+                if (u != null) uris.add(u);
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        executor.execute(() -> {
+            JSArray arr = new JSArray();
+            for (int i = 0; i < uris.size(); i++) {
+                JSONObject att = ZestImageHelper.buildImageAttachment(getContext(), uris.get(i), "image-" + (i + 1) + ".jpg", true);
+                if (att != null) arr.put(toJSObject(att));
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", arr.length() > 0);
+            ret.put("attachments", arr);
+            call.resolve(ret);
+        });
+    }
+
+    @ActivityCallback
+    private void filePickedCallback(PluginCall call, ActivityResult result) {
+        if (result == null || result.getResultCode() != android.app.Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("cancelled", true);
+            ret.put("attachments", new JSArray());
+            call.resolve(ret);
+            return;
+        }
+        final Uri uri = result.getData().getData();
+        executor.execute(() -> {
+            Context ctx = getContext();
+            String mime = ctx.getContentResolver().getType(uri);
+            if (mime == null) mime = "application/octet-stream";
+            String name = ZestImageHelper.queryDisplayName(ctx, uri, "file");
+            JSONObject att = new JSONObject();
+            try {
+                att.put("id", "att-file-" + System.currentTimeMillis());
+                att.put("name", name);
+                att.put("mimeType", mime);
+                att.put("kind", "file");
+                att.put("size", 0);
+                if ("application/pdf".equalsIgnoreCase(mime) || name.toLowerCase().endsWith(".pdf")) {
+                    JSONObject pdfRes = ZestPdfExtractor.extractFromUri(ctx, uri, 25, 18000);
+                    att.put("extractedText", pdfRes.optString("text", ""));
+                    att.put("pageCount", pdfRes.optInt("pageCount", 0));
+                    att.put("ocrUsed", pdfRes.optInt("ocrPages", 0) > 0);
+                    if (!pdfRes.optBoolean("ok", false)) {
+                        JSObject err = new JSObject();
+                        err.put("ok", false);
+                        err.put("attachments", new JSArray());
+                        err.put("error", pdfRes.optString("error", "PDF 解析失败"));
+                        call.resolve(err);
+                        return;
+                    }
+                } else {
+                    try (InputStream is = ctx.getContentResolver().openInputStream(uri)) {
+                        String text = readStreamLimited(is, 256 * 1024, mime);
+                        att.put("extractedText", text.length() > 16000 ? text.substring(0, 16000) : text);
+                    }
+                }
+            } catch (Exception e) {
+                JSObject err = new JSObject();
+                err.put("ok", false);
+                err.put("attachments", new JSArray());
+                err.put("error", e.getMessage() != null ? e.getMessage() : "读取文件失败");
+                call.resolve(err);
+                return;
+            }
+            JSArray arr = new JSArray();
+            arr.put(toJSObject(att));
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("attachments", arr);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void requestAddQuickTile(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                android.app.StatusBarManager sbm = (android.app.StatusBarManager)
+                    getContext().getSystemService(Context.STATUS_BAR_SERVICE);
+                ComponentName cn = new ComponentName(getContext(), ZestQuickTileService.class);
+                android.graphics.drawable.Icon icon = android.graphics.drawable.Icon.createWithResource(
+                    getContext(), R.drawable.ic_tile_screen
+                );
+                sbm.requestAddTileService(cn, "星柚看屏幕", icon, getContext().getMainExecutor(), resultCode -> {
+                    JSObject ret = new JSObject();
+                    ret.put("ok", resultCode == android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED
+                        || resultCode == android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED);
+                    ret.put("message", resultCode == android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED
+                        ? "已添加到下拉控制中心"
+                        : resultCode == android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED
+                            ? "控制中心里已经有「星柚看屏幕」了"
+                            : "可在系统下拉控制中心 → 编辑里手动拖入「星柚看屏幕」");
+                    call.resolve(ret);
+                });
+                return;
+            } catch (Exception ignored) {}
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", false);
+        ret.put("message", "请从屏幕顶部下拉控制中心，点「编辑」把「星柚看屏幕」拖进去");
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void consumePendingScreenCapture(PluginCall call) {
+        JSONObject item = CcaEventStore.consumePendingScreenCapture(getContext());
+        JSObject ret = new JSObject();
+        if (item != null) ret.put("item", toJSObject(item));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void showLedgerNotification(PluginCall call) {
+        String entryId = call.getString("entryId", "");
+        String title = call.getString("title", "已自动记一笔");
+        String body = call.getString("body", "");
+        CcaNotificationReceiver.showLedgerToastNotification(getContext(), entryId, title, body);
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void consumeLedgerUndoEvents(PluginCall call) {
+        JSONArray ids = CcaEventStore.consumeLedgerUndoIds(getContext());
+        JSArray out = new JSArray();
+        for (int i = 0; i < ids.length(); i++) {
+            out.put(ids.optString(i, ""));
+        }
+        JSObject ret = new JSObject();
+        ret.put("ids", out);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void hapticFeedback(PluginCall call) {
+        String style = call.getString("style", "light");
+        final int feedbackCode;
+        if ("heavy".equals(style)) {
+            feedbackCode = HapticFeedbackConstants.LONG_PRESS;
+        } else if ("medium".equals(style)) {
+            feedbackCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                ? HapticFeedbackConstants.CONTEXT_CLICK
+                : HapticFeedbackConstants.VIRTUAL_KEY;
+        } else {
+            feedbackCode = HapticFeedbackConstants.CLOCK_TICK;
+        }
+        android.app.Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(() -> {
+                View v = getBridge() != null ? getBridge().getWebView() : null;
+                if (v != null) {
+                    v.performHapticFeedback(feedbackCode);
+                }
+            });
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void copyToClipboard(PluginCall call) {
+        final String text = call.getString("text", "");
+        new Handler(Looper.getMainLooper()).post(() -> {
+            JSObject ret = new JSObject();
+            try {
+                ClipboardManager cm = (ClipboardManager)
+                    getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("Zest", text));
+                    ret.put("ok", true);
+                } else {
+                    ret.put("ok", false);
+                }
+            } catch (Exception e) {
+                ret.put("ok", false);
+            }
+            call.resolve(ret);
+        });
     }
 }

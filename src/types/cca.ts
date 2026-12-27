@@ -11,7 +11,7 @@ export type CompanionMood =
   | 'happy'
   | 'error';
 
-export type TabId = 'home' | 'feed' | 'tasks' | 'approvals';
+export type TabId = 'home' | 'feed' | 'tasks' | 'ledger' | 'approvals';
 
 export interface SideChatThread {
   id: string;
@@ -44,6 +44,8 @@ export interface ChatAttachment {
   previewUrl?: string;
   workspacePath?: string;
   extractedText?: string;
+  pageCount?: number;
+  ocrUsed?: boolean;
 }
 
 export type CcaAction =
@@ -224,15 +226,67 @@ export type CcaAction =
       id: string;
       name: string;
       description?: string;
+      version?: string;
       icon?: string;
       placement?: 'card' | 'page';
       permissions?: CCAPermission[];
       html: string;
     }
   | {
+      type: 'ledger_add';
+      direction?: 'expense' | 'income';
+      amount: number;
+      merchant?: string;
+      category?: LedgerCategory;
+      account?: string;
+      note?: string;
+      occurredAt?: number | string;
+    }
+  | {
       type: 'plugin_delete';
       id: string;
     };
+
+export type LedgerCategory =
+  | '餐饮'
+  | '交通出行'
+  | '购物'
+  | '日用百货'
+  | '娱乐休闲'
+  | '住房水电'
+  | '医疗健康'
+  | '学习办公'
+  | '人情转账'
+  | '其他';
+
+export interface LedgerEntry {
+  id: string;
+  direction: 'expense' | 'income';
+  amountCents: number;
+  amount: number;
+  merchant: string;
+  category: LedgerCategory;
+  account?: string;
+  note?: string;
+  source: 'notification' | 'sms' | 'chat' | 'manual';
+  rawHash?: string;
+  occurredAt: number;
+  createdAt: number;
+}
+
+export interface LedgerCategorySummary {
+  category: LedgerCategory;
+  amountCents: number;
+  ratio: number;
+}
+
+export interface LedgerSummary {
+  expenseCents: number;
+  incomeCents: number;
+  balanceCents: number;
+  count: number;
+  categories: LedgerCategorySummary[];
+}
 
 export type MemoryCategory = 'preference' | 'profile' | 'address' | 'schedule' | 'relation' | 'habit' | 'other';
 
@@ -616,6 +670,12 @@ export interface ResolvedLinkPreview {
   error?: string;
 }
 
+export interface ChatReplyQuote {
+  messageId: string;
+  role: 'user' | 'assistant';
+  excerpt: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -637,6 +697,7 @@ export interface ChatMessage {
   links?: ResolvedLinkPreview[];
   actions?: CcaAction[];
   executedActionKeys?: string[];
+  replyTo?: ChatReplyQuote;
 }
 
 export interface CapturedEvent {
@@ -649,6 +710,7 @@ export interface CapturedEvent {
   timestamp: number;
   matchedKeywords?: string[];
   noLlm?: boolean;
+  isPayment?: boolean;
 }
 
 export interface SharedItem {
@@ -657,6 +719,15 @@ export interface SharedItem {
   text: string;
   timestamp: number;
   source?: string;
+  attachments?: ChatAttachment[];
+}
+
+export interface ScreenCaptureItem {
+  id: string;
+  dataUrl: string;
+  extractedText?: string;
+  timestamp: number;
+  needsAccessibility?: boolean;
 }
 
 export interface CalendarEventItem {

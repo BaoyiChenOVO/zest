@@ -3,13 +3,20 @@ import type { PluginListenerHandle } from '@capacitor/core';
 import type {
   CalendarEventItem,
   CapturedEvent,
+  ChatAttachment,
   HubFeedItem,
   CcaAppInfo,
+  LedgerEntry,
+  LedgerSummary,
+  LocalMemoryStore,
+  MemoryEpisodeSummary,
+  MemoryFactItem,
   NotificationActionLog,
   NowPlayingInfo,
   PermissionsStatus,
   PhoneAgentStatusEvent,
   PhoneLocation,
+  ScreenCaptureItem,
   SharedItem,
   StartPhoneAgentOptions,
   UpdateProgressEvent,
@@ -88,6 +95,31 @@ export interface CcaBridgePlugin {
   triggerProactiveScene(options: { scene: string }): Promise<{ ok: boolean; triggered?: boolean; message?: string }>;
   isIgnoringBatteryOptimizations(): Promise<{ ignoring: boolean }>;
   openBatteryOptimizationSettings(): Promise<void>;
+
+  // SQLite + FTS5 local database (memory + ledger)
+  dbGetMemoryStore(): Promise<LocalMemoryStore & { ftsMode?: string; migratedV1?: boolean }>;
+  dbUpsertMemoryFact(options: { fact: MemoryFactItem }): Promise<{ ok: boolean }>;
+  dbDeleteMemoryFact(options: { id?: string; query?: string }): Promise<{ ok: boolean; removedCount: number }>;
+  dbAppendEpisode(options: { episode: MemoryEpisodeSummary }): Promise<{ ok: boolean }>;
+  dbSaveMemoryMeta(options: { userProfile?: string; soulPersona?: string; markMigrated?: boolean }): Promise<{ ok: boolean }>;
+  dbImportMemoryStore(options: { store: LocalMemoryStore; replaceAll?: boolean }): Promise<{ ok: boolean }>;
+  dbSearchMemory(options: { query: string; limit?: number }): Promise<{ ftsMode?: string; facts: MemoryFactItem[]; episodes: MemoryEpisodeSummary[] }>;
+  dbGetStats(): Promise<{ ftsMode: string; factsCount: number; episodesCount: number; ledgerCount: number }>;
+
+  dbAddLedgerEntry(options: { entry: Partial<LedgerEntry>; dedup?: boolean }): Promise<{ ok: boolean; deduplicated?: boolean; entry?: LedgerEntry }>;
+  dbUpdateLedgerEntry(options: { id: string; patch: Partial<LedgerEntry> }): Promise<{ ok: boolean }>;
+  dbDeleteLedgerEntry(options: { id: string }): Promise<{ ok: boolean }>;
+  dbQueryLedger(options: { startMs?: number; endMs?: number; category?: string; direction?: string; keyword?: string; limit?: number }): Promise<{ items: LedgerEntry[] }>;
+  dbGetLedgerSummary(options: { startMs?: number; endMs?: number }): Promise<LedgerSummary>;
+
+  // Phase 2 & 3 native stubs (implemented in subsequent steps)
+  recognizeText?(options: { dataUrl: string }): Promise<{ ok: boolean; text: string; blocks?: Array<Record<string, unknown>>; error?: string }>;
+  extractPdfText?(options: { dataUrl?: string; uri?: string; maxPages?: number }): Promise<{ ok: boolean; text: string; title?: string; pageCount?: number; extractedPages?: number; ocrPages?: number; truncated?: boolean; error?: string }>;
+  pickMedia?(options: { source: 'camera' | 'gallery' | 'file'; multiple?: boolean }): Promise<{ ok: boolean; cancelled?: boolean; attachments: ChatAttachment[]; error?: string }>;
+  requestAddQuickTile?(): Promise<{ ok: boolean; message?: string }>;
+  consumePendingScreenCapture?(): Promise<{ item?: ScreenCaptureItem | null }>;
+  showLedgerNotification?(options: { entryId: string; title: string; body: string }): Promise<{ ok: boolean }>;
+  consumeLedgerUndoEvents?(): Promise<{ ids: string[] }>;
 
   openclawHealth(options: { baseUrl: string; token: string }): Promise<{
     ok: boolean;
@@ -242,6 +274,16 @@ export interface CcaBridgePlugin {
     eventName: 'phoneAgentStatus',
     listener: (ev: PhoneAgentStatusEvent) => void
   ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'screenCaptureReady',
+    listener: (item: ScreenCaptureItem) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'ledgerChanged',
+    listener: (data: { action: string; entryId?: string }) => void
+  ): Promise<PluginListenerHandle>;
+  hapticFeedback?(options?: { style?: 'light' | 'medium' | 'heavy' }): Promise<{ ok: boolean }>;
+  copyToClipboard?(options: { text: string }): Promise<{ ok: boolean }>;
 }
 
 export const isNativeAndroid = Capacitor.getPlatform() === 'android';
@@ -589,4 +631,45 @@ export const ccaBridge: CcaBridgePlugin = isNativeAndroid
         return { ignoring: true };
       },
       async openBatteryOptimizationSettings() {},
+      async dbGetMemoryStore() {
+        return { version: 1, userProfile: '', soulPersona: '', facts: [], episodes: [], updatedAt: Date.now(), ftsMode: 'web-localStorage', migratedV1: true };
+      },
+      async dbUpsertMemoryFact() { return { ok: false }; },
+      async dbDeleteMemoryFact() { return { ok: false, removedCount: 0 }; },
+      async dbAppendEpisode() { return { ok: false }; },
+      async dbSaveMemoryMeta() { return { ok: false }; },
+      async dbImportMemoryStore() { return { ok: false }; },
+      async dbSearchMemory() { return { ftsMode: 'web-localStorage', facts: [], episodes: [] }; },
+      async dbGetStats() { return { ftsMode: 'web-localStorage', factsCount: 0, episodesCount: 0, ledgerCount: 0 }; },
+      async dbAddLedgerEntry() { return { ok: false }; },
+      async dbUpdateLedgerEntry() { return { ok: false }; },
+      async dbDeleteLedgerEntry() { return { ok: false }; },
+      async dbQueryLedger() { return { items: [] }; },
+      async dbGetLedgerSummary() { return { expenseCents: 0, incomeCents: 0, balanceCents: 0, count: 0, categories: [] }; },
+      async recognizeText() { return { ok: false, text: '', error: '请在安卓 App 中使用端侧中文 OCR' }; },
+      async extractPdfText() { return { ok: false, text: '', error: '请在安卓 App 中使用原生 PDF 解析' }; },
+      async pickMedia() { return { ok: false, cancelled: true, attachments: [] }; },
+      async requestAddQuickTile() { return { ok: false, message: '请在安卓 App 中添加下拉快捷磁贴' }; },
+      async consumePendingScreenCapture() { return { item: null }; },
+      async showLedgerNotification() { return { ok: false }; },
+      async consumeLedgerUndoEvents() { return { ids: [] }; },
+      async hapticFeedback(options) {
+        try {
+          const style = options?.style || 'light';
+          const ms = style === 'heavy' ? 18 : style === 'medium' ? 12 : 8;
+          navigator.vibrate?.(ms);
+        } catch {}
+        return { ok: true };
+      },
+      async copyToClipboard(options) {
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(options.text);
+            return { ok: true };
+          }
+          return { ok: false };
+        } catch {
+          return { ok: false };
+        }
+      },
     };

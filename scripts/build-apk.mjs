@@ -44,7 +44,7 @@ run('npm', ['run', 'cap:sync']);
 const gradleBin = fs.existsSync(cachedGradle)
   ? cachedGradle
   : (process.platform === 'win32' ? 'gradlew.bat' : './gradlew');
-const gradleArgs = fs.existsSync(cachedGradle)
+const gradleArgs = fs.existsSync(cachedGradle) && process.env.GRADLE_OFFLINE === '1'
   ? ['assembleDebug', '--offline', '--console=plain']
   : ['assembleDebug', '--console=plain'];
 

@@ -1,3 +1,4 @@
+import { ccaBridge, isNativeAndroid } from '../bridge/ccaBridge';
 import type {
   ChatMessage,
   LocalMemoryStore,
@@ -9,6 +10,8 @@ import type {
 export const MEMORY_STORAGE_KEY = 'xcc.memory.v1';
 const MAX_FACTS = 120;
 const MAX_EPISODES = 60;
+const MAX_NATIVE_FACTS = 2000;
+const MAX_NATIVE_EPISODES = 500;
 const MAX_PROMPT_CHARS = 2600;
 
 export const MEMORY_CATEGORY_LABELS: Record<MemoryCategory, string> = {
@@ -345,8 +348,109 @@ export function importMemoryBackup(rawJson: string): LocalMemoryStore {
     version: 1,
     userProfile: typeof src.userProfile === 'string' ? src.userProfile : '',
     soulPersona: typeof src.soulPersona === 'string' ? src.soulPersona : createEmptyMemoryStore().soulPersona,
-    facts: Array.isArray(src.facts) ? src.facts.slice(0, MAX_FACTS) : [],
-    episodes: Array.isArray(src.episodes) ? src.episodes.slice(0, MAX_EPISODES) : [],
+    facts: Array.isArray(src.facts) ? src.facts.slice(0, isNativeAndroid ? MAX_NATIVE_FACTS : MAX_FACTS) : [],
+    episodes: Array.isArray(src.episodes) ? src.episodes.slice(0, isNativeAndroid ? MAX_NATIVE_EPISODES : MAX_EPISODES) : [],
     updatedAt: Date.now(),
   };
+}
+
+// ------------------------------------------------------------------
+// Native SQLite + FTS5 Hydration & Sync (Phase 1)
+// ------------------------------------------------------------------
+
+let cachedFtsMode = 'web-localStorage';
+
+export function getMemoryFtsMode(): string {
+  return cachedFtsMode;
+}
+
+export async function hydrateMemoryFromNative(): Promise<{ store: LocalMemoryStore; ftsMode: string; migrated: boolean }> {
+  const local = loadMemoryStore();
+  if (!isNativeAndroid) {
+    return { store: local, ftsMode: 'web-localStorage', migrated: false };
+  }
+  try {
+    const dbStore = await ccaBridge.dbGetMemoryStore();
+    cachedFtsMode = dbStore.ftsMode || 'fts5';
+    const dbEmpty = (!dbStore.facts || dbStore.facts.length === 0) && (!dbStore.episodes || dbStore.episodes.length === 0);
+    const localHasData = local.facts.length > 0 || local.episodes.length > 0 || Boolean(local.userProfile.trim());
+
+    if (dbEmpty && localHasData && !dbStore.migratedV1) {
+      await ccaBridge.dbImportMemoryStore({ store: local, replaceAll: false });
+      return { store: local, ftsMode: cachedFtsMode, migrated: true };
+    }
+
+    const merged: LocalMemoryStore = {
+      version: 1,
+      userProfile: typeof dbStore.userProfile === 'string' && dbStore.userProfile ? dbStore.userProfile : local.userProfile,
+      soulPersona: typeof dbStore.soulPersona === 'string' && dbStore.soulPersona ? dbStore.soulPersona : local.soulPersona,
+      facts: Array.isArray(dbStore.facts) ? dbStore.facts.slice(0, MAX_NATIVE_FACTS) : [],
+      episodes: Array.isArray(dbStore.episodes) ? dbStore.episodes.slice(0, MAX_NATIVE_EPISODES) : [],
+      updatedAt: dbStore.updatedAt || Date.now(),
+    };
+    saveMemoryStore(merged);
+    return { store: merged, ftsMode: cachedFtsMode, migrated: false };
+  } catch {
+    return { store: local, ftsMode: 'fallback-localStorage', migrated: false };
+  }
+}
+
+export function syncMemoryFactToNative(fact: MemoryFactItem): void {
+  if (!isNativeAndroid) return;
+  ccaBridge.dbUpsertMemoryFact({ fact }).catch(() => {});
+}
+
+export function deleteMemoryFactFromNative(query: string, id?: string): void {
+  if (!isNativeAndroid) return;
+  ccaBridge.dbDeleteMemoryFact({ id, query }).catch(() => {});
+}
+
+export function syncEpisodeToNative(episode: MemoryEpisodeSummary): void {
+  if (!isNativeAndroid) return;
+  ccaBridge.dbAppendEpisode({ episode }).catch(() => {});
+}
+
+export function syncMemoryMetaToNative(meta: { userProfile?: string; soulPersona?: string }): void {
+  if (!isNativeAndroid) return;
+  ccaBridge.dbSaveMemoryMeta({ ...meta, markMigrated: true }).catch(() => {});
+}
+
+export function syncFullMemoryToNative(store: LocalMemoryStore, replaceAll = false): void {
+  if (!isNativeAndroid) return;
+  ccaBridge.dbImportMemoryStore({ store, replaceAll }).catch(() => {});
+}
+
+export async function searchMemoryHybrid(
+  store: LocalMemoryStore,
+  query: string,
+  limit = 6
+): Promise<{ facts: MemoryFactItem[]; episodes: MemoryEpisodeSummary[]; ftsMode: string }> {
+  const q = String(query || '').trim();
+  if (!q) return { facts: [], episodes: [], ftsMode: cachedFtsMode };
+  if (isNativeAndroid) {
+    try {
+      const res = await ccaBridge.dbSearchMemory({ query: q, limit });
+      cachedFtsMode = res.ftsMode || cachedFtsMode;
+      if ((res.facts && res.facts.length > 0) || (res.episodes && res.episodes.length > 0)) {
+        return {
+          facts: res.facts || [],
+          episodes: res.episodes || [],
+          ftsMode: cachedFtsMode,
+        };
+      }
+    } catch {}
+  }
+  const episodes = recallRelevantEpisodes(store, q, limit);
+  const qTokens = tokenizeChinese(q);
+  const facts = store.facts
+    .filter((f) => {
+      if (f.content.toLowerCase().includes(q.toLowerCase())) return true;
+      const ft = tokenizeChinese(f.content);
+      for (const t of qTokens) {
+        if (ft.has(t)) return true;
+      }
+      return false;
+    })
+    .slice(0, limit);
+  return { facts, episodes, ftsMode: cachedFtsMode };
 }

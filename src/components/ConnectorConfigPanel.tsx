@@ -33,6 +33,7 @@ import {
   testGitHub,
   testMcpConnector,
   testQWeather,
+  testWebSearch,
   testRss,
   testSteam,
 } from '../services/hub';
@@ -71,6 +72,7 @@ export function isConnectorConfigurable(id: string): boolean {
   return [
     ...MCP_PANEL_IDS,
     'amap',
+    'web-search',
     'qweather',
     'feishu',
     'express-track',
@@ -162,6 +164,11 @@ export function getConnectorStatusBadge(
       return cfg.apiKey
         ? { ok: true, text: '已配置 Key' }
         : { ok: false, text: '未配置 Key' };
+    case 'web-search': {
+      const hasPaidKey = Boolean(cfg.bochaKey?.trim() || cfg.tavilyKey?.trim() || cfg.serperKey?.trim());
+      if (hasPaidKey) return { ok: true, text: cfg.bochaKey?.trim() ? '博查已配置' : cfg.tavilyKey?.trim() ? 'Tavily 已配置' : 'Serper 已配置' };
+      return { ok: true, text: '免 Key 兜底' };
+    }
     case 'qweather':
       return cfg.apiKey
         ? { ok: true, text: '已配置' }
@@ -560,6 +567,73 @@ export const ConnectorConfigPanel: React.FC<ConnectorConfigPanelProps> = ({
         {renderStatusMsg()}
         <div className="text-[11.5px] text-[var(--text-faint)] leading-relaxed">
           在 lbs.amap.com 免费创建「Web 服务」Key 填入即可；未填 Key 也可直接拉起高德 App。
+        </div>
+      </div>
+    );
+  }
+
+  if (conn.id === 'web-search') {
+    const provider = draft.provider || 'auto';
+    return (
+      <div className="pt-2.5 border-t border-[var(--border)] flex flex-col gap-2.5">
+        <div className="flex items-center gap-2">
+          <span className="text-[12px] text-[var(--text-muted)] shrink-0">优先引擎</span>
+          <select
+            className="cca-field text-[13px] py-1.5"
+            value={provider}
+            onChange={(e) => setField('provider', e.target.value)}
+          >
+            <option value="auto">自动（有 Key 优先，无 Key 免 Key 兜底）</option>
+            <option value="bocha">博查 Bocha（推荐中文）</option>
+            <option value="tavily">Tavily</option>
+            <option value="serper">Serper（Google）</option>
+            <option value="free">仅免 Key 兜底（Bing / DDG）</option>
+          </select>
+        </div>
+        <SecretInput value={draft.bochaKey || ''} onChange={(v) => setField('bochaKey', v)} placeholder="博查 API Key（可选，api.bochaai.com）" />
+        <SecretInput value={draft.tavilyKey || ''} onChange={(v) => setField('tavilyKey', v)} placeholder="Tavily API Key（可选）" />
+        <SecretInput value={draft.serperKey || ''} onChange={(v) => setField('serperKey', v)} placeholder="Serper API Key（可选）" />
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="cca-btn-primary py-1.5 px-3 text-[12.5px]"
+            onClick={() => {
+              const badge = (draft.bochaKey || '').trim()
+                ? '博查已配置'
+                : (draft.tavilyKey || '').trim()
+                  ? 'Tavily 已配置'
+                  : (draft.serperKey || '').trim()
+                    ? 'Serper 已配置'
+                    : '免 Key 兜底已就绪';
+              onSaveConfig(conn.id, {
+                provider,
+                bochaKey: (draft.bochaKey || '').trim(),
+                tavilyKey: (draft.tavilyKey || '').trim(),
+                serperKey: (draft.serperKey || '').trim(),
+              }, badge);
+            }}
+          >
+            <Save size={13} />
+            保存
+          </button>
+          <button
+            type="button"
+            disabled={testing}
+            className="cca-btn-ghost py-1.5 px-3 text-[12.5px]"
+            onClick={() => runTest(() => testWebSearch(settings, {
+              provider,
+              bochaKey: draft.bochaKey,
+              tavilyKey: draft.tavilyKey,
+              serperKey: draft.serperKey,
+            }))}
+          >
+            <RefreshCw size={13} className={testing ? 'animate-spin' : ''} />
+            测试搜索
+          </button>
+        </div>
+        {renderStatusMsg()}
+        <div className="text-[11.5px] text-[var(--text-faint)] leading-relaxed">
+          不填任何 Key 也可直接用 Bing/DDG 网页兜底；填入博查 Key 可获得更稳定的中文摘要与时效性结果。
         </div>
       </div>
     );

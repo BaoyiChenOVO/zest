@@ -571,6 +571,20 @@ export const DEFAULT_CLOUD_CONNECTORS: CloudConnectorItem[] = [
   },
   // 生活服务
   {
+    id: 'web-search',
+    name: '联网搜索 (博查 / Tavily / Serper / 免 Key)',
+    category: '生活服务',
+    access: 'auto',
+    account: '免 Key 兜底已就绪',
+    note: '实时搜索最新资讯、攻略与价格；填入博查/Tavily/Serper Key 效果更稳，留空自动走 Bing/DDG 免 Key 兜底',
+    config: {
+      provider: 'auto',
+      bochaKey: '',
+      tavilyKey: '',
+      serperKey: '',
+    },
+  },
+  {
     id: 'qweather',
     name: '和风天气 (分钟级降雨与指数)',
     category: '生活服务',

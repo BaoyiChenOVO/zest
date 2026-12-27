@@ -544,8 +544,24 @@ public class CcaPhoneAgentRunner {
                 return;
             }
             JSONArray uiNodes = service.dumpUiNodes(screenW, screenH, 85);
-            boolean somAnnotated = shouldDrawSom && uiNodes.length() > 0;
-            String screenshotB64 = service.captureScreenshotBase64(720, 78, somAnnotated ? uiNodes : null);
+            // Fuse on-device Chinese OCR on sparse/canvas/WeChat mini-program screens
+            boolean needOcrFusion = uiNodes.length() < 12 || "com.tencent.mm".equals(curPkg);
+            String screenshotB64;
+            boolean somAnnotated;
+            if (needOcrFusion) {
+                String rawB64 = service.captureScreenshotBase64(720, 80, null);
+                if (rawB64 != null && !rawB64.isEmpty()) {
+                    ZestOcrHelper.OcrResult ocr = ZestOcrHelper.recognizeBase64(rawB64);
+                    if (ocr.ok && ocr.blocks.length() > 0) {
+                        ZestOcrHelper.mergeOcrIntoUiNodes(uiNodes, ocr.blocks, 95);
+                    }
+                }
+                somAnnotated = shouldDrawSom && uiNodes.length() > 0;
+                screenshotB64 = somAnnotated ? service.captureScreenshotBase64(720, 78, uiNodes) : rawB64;
+            } else {
+                somAnnotated = shouldDrawSom && uiNodes.length() > 0;
+                screenshotB64 = service.captureScreenshotBase64(720, 78, somAnnotated ? uiNodes : null);
+            }
             overlay.setVisibleBlocking(true);
 
             if (cancelled.get() || !active.get()) return;

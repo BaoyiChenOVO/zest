@@ -22,19 +22,28 @@ import {
   mergeCloudConnectors,
 } from './data/defaults';
 import { parseCcaActions, streamOpenClawChat, stripIncompleteActionFence } from './services/openclaw';
+import {
+  computeEditResendSlice,
+  computeRecalledMessages,
+  computeRegenerateSlice,
+} from './services/messageActions';
+import { getEnabledBuiltinTools } from './services/builtinTools';
+import { formatLedgerQueryForLlm } from './services/ledger';
 import { discoverEnabledMcpTools } from './services/mcpClient';
 import {
   appendEpisodeSummary,
+  hydrateMemoryFromNative,
   loadMemoryStore,
   saveMemoryStore,
   summarizeConversationLocally,
+  syncEpisodeToNative,
 } from './services/memoryEngine';
 import {
   checkForAppUpdate,
   isRemoteNewer,
   type ParsedAppUpdate,
 } from './services/updater';
-import { getModelPreset, getProviderPreset } from './data/providers';
+import { getModelPreset, getProviderPreset, resolveActiveChatLlm } from './data/providers';
 import {
   ackInbox,
   addShipment,
@@ -101,6 +110,7 @@ import type {
   CapturedEvent,
   ChatAttachment,
   ChatMessage,
+  ChatReplyQuote,
   CloudConnectorItem,
   CompanionMood,
   ConnectorContextSection,
@@ -133,6 +143,7 @@ import type {
 import { HomeView, type SendMessageOptions } from './components/HomeView';
 import { FeedView } from './components/FeedView';
 import { TasksView } from './components/TasksView';
+import { LedgerView } from './components/LedgerView';
 import { ApprovalsView } from './components/ApprovalsView';
 import { SidebarDrawer } from './components/SidebarDrawer';
 import { ProfileSheet } from './components/ProfileSheet';
@@ -307,6 +318,8 @@ export function App() {
   const [mainDraft, setMainDraft] = useState('');
   const [mainTaskMode, setMainTaskMode] = useState(false);
   const [mainPendingAttachments, setMainPendingAttachments] = useState<ChatAttachment[]>([]);
+  const [mainQuickChips, setMainQuickChips] = useState<string[]>([]);
+  const [ledgerRefreshSignal, setLedgerRefreshSignal] = useState(0);
   const [builtinPlugins] = useState<BuiltinPluginMeta[]>(() =>
     loadJson<BuiltinPluginMeta[]>(STORAGE_KEYS.builtinPlugins, DEFAULT_BUILTIN_PLUGINS)
   );
@@ -341,9 +354,18 @@ export function App() {
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [pendingMcpConfirm, setPendingMcpConfirm] = useState<PendingMcpConfirm | null>(null);
+  const [pendingInterject, setPendingInterject] = useState<{
+    text: string;
+    attachments?: ChatAttachment[];
+    sideChatId: string | null;
+    replyTo?: ChatReplyQuote;
+    onConfirmClear?: () => void;
+  } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(init.sidebarOpen);
   const [pluginMenuOpen, setPluginMenuOpen] = useState(false);
   const [composerMenuOpen, setComposerMenuOpen] = useState(false);
+  const [messageMenuOpen, setMessageMenuOpen] = useState(false);
+  const [closeMessageMenuSignal, setCloseMessageMenuSignal] = useState(0);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; alt?: string } | null>(null);
   const [pluginReloadNonce, setPluginReloadNonce] = useState(0);
   const [openPluginId, setOpenPluginId] = useState<string | null>(init.openPluginId);
@@ -439,6 +461,7 @@ export function App() {
   const lastBackAtRef = useRef(0);
   const backStateRef = useRef({
     lightboxOpen: false,
+    messageMenuOpen: false,
     pluginMenuOpen: false,
     composerMenuOpen: false,
     modelPickerOpen: false,
@@ -451,6 +474,7 @@ export function App() {
   });
   backStateRef.current = {
     lightboxOpen: Boolean(lightboxImage),
+    messageMenuOpen,
     pluginMenuOpen,
     composerMenuOpen,
     modelPickerOpen,
@@ -463,6 +487,7 @@ export function App() {
   };
   const toastTimerRef = useRef<number | null>(null);
   const lastClearedMessagesRef = useRef<ChatMessage[]>([]);
+  const lastRecalledRef = useRef<{ sideId: string | null; messages: ChatMessage[] } | null>(null);
   const syncedEventIdsRef = useRef<Set<string>>(new Set());
   const syncedCalendarSigRef = useRef<string>('');
   const lastLocationSyncAtRef = useRef<number>(0);
@@ -1115,19 +1140,35 @@ export function App() {
     let wasInterrupted = false;
 
     const prevStream = activeStreamsRef.current.get(threadKey);
+    const hasBaseOverride = opts?.baseMessagesOverride !== undefined;
+    if (prevStream && !opts?.confirmedInterject && !hasBaseOverride) {
+      setPendingInterject({
+        text: trimmed,
+        attachments: rawAttachments.length > 0 ? rawAttachments : undefined,
+        sideChatId: sideId,
+        replyTo: opts?.replyTo,
+        onConfirmClear: opts?.onConfirmInterject,
+      });
+      return;
+    }
     if (prevStream) {
-      wasInterrupted = true;
+      wasInterrupted = !hasBaseOverride;
       prevStream.abort();
       activeStreamsRef.current.delete(threadKey);
+      if (hasBaseOverride) {
+        syncStreamingThreads();
+      }
     }
 
     const baseMsgsRaw = isSide && sideId
       ? (sideChatsRef.current.find((c) => c.id === sideId)?.messages ?? [])
       : messagesRef.current;
 
-    const baseMsgs = prevStream
-      ? finalizeInterruptedInList(baseMsgsRaw, prevStream.assistantId, true)
-      : baseMsgsRaw;
+    const baseMsgs = hasBaseOverride
+      ? opts!.baseMessagesOverride!
+      : prevStream
+        ? finalizeInterruptedInList(baseMsgsRaw, prevStream.assistantId, true)
+        : baseMsgsRaw;
 
     const updateActiveThread = (updater: (prev: ChatMessage[]) => ChatMessage[]) =>
       updateThreadMessages(sideId, updater);
@@ -1156,6 +1197,7 @@ export function App() {
       content: trimmed,
       createdAt: now,
       ...(opts?.interject || wasInterrupted ? { interjected: true } : {}),
+      ...(opts?.replyTo ? { replyTo: opts.replyTo } : {}),
       ...(rawAttachments.length > 0 ? { attachments: rawAttachments } : {}),
     };
     const initialSteps: ThinkingStep[] = [];
@@ -1298,6 +1340,10 @@ export function App() {
         ? { ...userMsg, attachments: uploadedAttachments }
         : userMsg;
       const apiHistory = uploadedAttachments ? [...baseMsgs, finalUserMsg] : historyForApi;
+      const effectiveMcpTools =
+        mcpTools && mcpTools.length > 0
+          ? mcpTools
+          : getEnabledBuiltinTools(cloudConnectorsRef.current);
 
       const handle = streamOpenClawChat(
         apiHistory,
@@ -1526,7 +1572,9 @@ export function App() {
                     syncPluginsNow();
                     if (msg) showToast(msg);
                   })
-                  .catch(() => {});
+                  .catch((err) => {
+                    showToast(err instanceof Error ? err.message : '保存插件失败');
+                  });
               } else if (act.type === 'alarm') {
                 autoExecuted.push(String(idx));
                 executeCcaAction(act, settingsRef.current)
@@ -1592,6 +1640,7 @@ export function App() {
               ]);
               if (ep) {
                 saveMemoryStore(appendEpisodeSummary(loadMemoryStore(), ep));
+                syncEpisodeToNative(ep);
               }
             }
 
@@ -1665,7 +1714,12 @@ export function App() {
           ...(phoneLocation ? { location: phoneLocation } : {}),
           ...(nowPlaying ? { nowPlaying } : {}),
           ...(connectorSections && connectorSections.length > 0 ? { connectorSections } : {}),
-          ...(mcpTools && mcpTools.length > 0 ? { mcpTools } : {}),
+          mcpTools: effectiveMcpTools,
+          builtinToolCtx: {
+            connectors: cloudConnectorsRef.current,
+            queryLedger: formatLedgerQueryForLlm,
+            onPluginsChanged: () => syncPluginsNow(),
+          },
         }
       );
       innerAbort = handle.abort;
@@ -1716,12 +1770,32 @@ export function App() {
           upsertStep({ id: 'upload', kind: 'status', label: `已接收 ${finalAttachments.length} 个附件`, status: 'done' });
         } else {
           finalAttachments = rawAttachments;
-          const imgCount = rawAttachments.filter((a) => a.kind === 'image').length;
+          // Auto-OCR images locally when the active chat model does not support vision
+          const activeCfg = resolveActiveChatLlm(settingsRef.current);
+          if (isNativeAndroid && ccaBridge.recognizeText && activeCfg && !activeCfg.supportsVision) {
+            const enriched: ChatAttachment[] = [];
+            let ocrCount = 0;
+            for (const att of rawAttachments) {
+              if (att.kind === 'image' && !att.extractedText && att.dataUrl) {
+                try {
+                  const ocrRes = await ccaBridge.recognizeText({ dataUrl: att.dataUrl });
+                  if (ocrRes?.ok && ocrRes.text) {
+                    ocrCount++;
+                    enriched.push({ ...att, extractedText: ocrRes.text, ocrUsed: true });
+                    continue;
+                  }
+                } catch {}
+              }
+              enriched.push(att);
+            }
+            if (ocrCount > 0) finalAttachments = enriched;
+          }
+          const imgCount = finalAttachments.filter((a) => a.kind === 'image').length;
           upsertStep({
             id: 'upload',
             kind: 'status',
-            label: imgCount > 0 ? `已读取 ${imgCount} 张图片` : `已读取 ${rawAttachments.length} 个附件`,
-            detail: '将直传模型分析',
+            label: imgCount > 0 ? `已读取 ${imgCount} 张图片` : `已读取 ${finalAttachments.length} 个附件`,
+            detail: finalAttachments.some((a) => a.ocrUsed) ? '已端侧 OCR 提取文字' : '将直传模型分析',
             status: 'done',
           });
         }
@@ -1813,7 +1887,8 @@ export function App() {
         }
       }
 
-      let mcpTools: Awaited<ReturnType<typeof discoverEnabledMcpTools>> = [];
+      const builtinTools = getEnabledBuiltinTools(cloudConnectorsRef.current);
+      let mcpTools: Awaited<ReturnType<typeof discoverEnabledMcpTools>> = [...builtinTools];
       if (activeMcpServices.length > 0) {
         upsertStep({
           id: 'mcp-init',
@@ -1822,12 +1897,13 @@ export function App() {
           status: 'running',
         });
         try {
-          mcpTools = await discoverEnabledMcpTools(cloudConnectorsRef.current);
+          const remoteMcp = await discoverEnabledMcpTools(cloudConnectorsRef.current);
           if (cancelled) return;
+          mcpTools = [...builtinTools, ...remoteMcp];
           upsertStep({
             id: 'mcp-init',
             kind: 'tool',
-            label: mcpTools.length > 0 ? `已就绪 ${mcpTools.length} 个直连工具` : '直连 MCP 暂不可用',
+            label: remoteMcp.length > 0 ? `已就绪 ${remoteMcp.length} 个直连工具 + ${builtinTools.length} 个内置工具` : `已就绪 ${builtinTools.length} 个内置工具`,
             status: 'done',
           });
         } catch {
@@ -1835,7 +1911,7 @@ export function App() {
           upsertStep({
             id: 'mcp-init',
             kind: 'tool',
-            label: '直连 MCP 暂不可用',
+            label: `直连 MCP 暂不可用（内置工具已就绪）`,
             status: 'done',
           });
         }
@@ -1941,6 +2017,98 @@ export function App() {
     [updateThreadMessages]
   );
 
+  const handleRecallMessage = useCallback(
+    (sideId: string | null, messageId: string) => {
+      const threadKey = sideId ?? 'main';
+      const currentList = sideId
+        ? (sideChatsRef.current.find((c) => c.id === sideId)?.messages ?? [])
+        : messagesRef.current;
+      const { nextMessages, removedIds, recalledPair } = computeRecalledMessages(
+        currentList,
+        messageId
+      );
+      if (removedIds.length === 0) return;
+
+      const active = activeStreamsRef.current.get(threadKey);
+      if (active && removedIds.includes(active.assistantId)) {
+        active.abort();
+        activeStreamsRef.current.delete(threadKey);
+        syncStreamingThreads();
+      }
+
+      lastRecalledRef.current = { sideId, messages: currentList };
+      updateThreadMessages(sideId, () => nextMessages);
+      showToast(
+        recalledPair ? '已撤回该轮对话' : '已撤回消息',
+        {
+          label: '撤销',
+          onAction: () => {
+            const snap = lastRecalledRef.current;
+            if (snap) {
+              updateThreadMessages(snap.sideId, () => snap.messages);
+              lastRecalledRef.current = null;
+            }
+            setToast(null);
+          },
+        },
+        5000
+      );
+    },
+    [showToast, syncStreamingThreads, updateThreadMessages]
+  );
+
+  const handleRegenerateMessage = useCallback(
+    (sideId: string | null, assistantMessageId: string) => {
+      const currentList = sideId
+        ? (sideChatsRef.current.find((c) => c.id === sideId)?.messages ?? [])
+        : messagesRef.current;
+      const slice = computeRegenerateSlice(currentList, assistantMessageId);
+      if (!slice) {
+        showToast('暂无可重答的问题');
+        return;
+      }
+      sendMessage(slice.userMessage.content, {
+        sideChatId: sideId,
+        attachments: slice.userMessage.attachments,
+        replyTo: slice.userMessage.replyTo,
+        baseMessagesOverride: slice.baseMessages,
+        confirmedInterject: true,
+      });
+    },
+    [sendMessage, showToast]
+  );
+
+  const handleEditResendMessage = useCallback(
+    (
+      sideId: string | null,
+      userMessageId: string,
+      newText: string,
+      attachments?: ChatAttachment[],
+      replyTo?: ChatReplyQuote
+    ) => {
+      const currentList = sideId
+        ? (sideChatsRef.current.find((c) => c.id === sideId)?.messages ?? [])
+        : messagesRef.current;
+      const slice = computeEditResendSlice(currentList, userMessageId);
+      if (!slice) {
+        sendMessage(newText, {
+          sideChatId: sideId,
+          attachments,
+          replyTo,
+        });
+        return;
+      }
+      sendMessage(newText, {
+        sideChatId: sideId,
+        attachments,
+        replyTo,
+        baseMessagesOverride: slice.baseMessages,
+        confirmedInterject: true,
+      });
+    },
+    [sendMessage]
+  );
+
   const handleCreateMission = useCallback(
     async (goal: string) => {
       try {
@@ -1956,7 +2124,8 @@ export function App() {
         navigateTab('tasks');
         showToast('Zest 开始在本地执行目标');
 
-        const mcpTools = await discoverEnabledMcpTools(cloudConnectorsRef.current).catch(() => []);
+        const remoteMcp = await discoverEnabledMcpTools(cloudConnectorsRef.current).catch(() => []);
+        const mcpTools = [...getEnabledBuiltinTools(cloudConnectorsRef.current), ...remoteMcp];
         let acc = '';
         const startedSteps: CcaTask['steps'] = [
           { id: 'plan', label: '已分析目标并准备上下文', status: 'done', at: Date.now() },
@@ -2012,6 +2181,10 @@ export function App() {
             permissions: permissionsRef.current,
             memoryStore: loadMemoryStore(),
             mcpTools,
+            builtinToolCtx: {
+              connectors: cloudConnectorsRef.current,
+              queryLedger: formatLedgerQueryForLlm,
+            },
           }
         );
         void handle;
@@ -2038,6 +2211,19 @@ export function App() {
     (item: SharedItem) => {
       setShareHistory((prev) => [item, ...prev.filter((i) => i.id !== item.id)]);
       setActiveSideChatId(null);
+      if (item.attachments && item.attachments.length > 0) {
+        setMainPendingAttachments((prev) => [...prev, ...item.attachments!].slice(0, 4));
+        const hasPdf = item.attachments.some((a) => a.mimeType === 'application/pdf');
+        setMainQuickChips(
+          hasPdf
+            ? ['总结这份 PDF', '提取关键日程', '提取重点待办', '翻译成中文']
+            : ['帮我回复', '提取文字', '记进日程', '识别记账', '翻译内容']
+        );
+        if (item.text) setMainDraft(item.text);
+        navigateTab('home');
+        showToast(hasPdf ? '已解析分享的 PDF' : '已收到分享的图片');
+        return;
+      }
       if (settingsRef.current.autoSendShare) {
         sendMessage(`总结并处理这段分享内容：\n${[item.subject, item.text].filter(Boolean).join('\n')}`, {
           sideChatId: null,
@@ -2047,7 +2233,65 @@ export function App() {
         navigateTab('home');
       }
     },
-    [navigateTab, sendMessage]
+    [navigateTab, sendMessage, showToast]
+  );
+
+  const handleNativePickMedia = useCallback(
+    async (source: 'camera' | 'gallery' | 'file', sideChatId: string | null = null) => {
+      if (!isNativeAndroid || !ccaBridge.pickMedia) return;
+      const res = await ccaBridge.pickMedia({ source, multiple: source === 'gallery' });
+      if (res.cancelled) return;
+      if (!res.ok || !res.attachments || res.attachments.length === 0) {
+        showToast(res.error || '未能获取文件');
+        return;
+      }
+      if (sideChatId === null) {
+        setMainPendingAttachments((prev) => [...prev, ...res.attachments].slice(0, 4));
+        const hasPdf = res.attachments.some((a) => a.mimeType === 'application/pdf');
+        setMainQuickChips(
+          hasPdf
+            ? ['总结这份 PDF', '提取关键日程', '提取重点待办']
+            : source === 'camera'
+              ? ['识别记账', '提取文字', '帮我解答', '翻译内容']
+              : ['帮我看看', '提取文字', '识别记账', '翻译内容']
+        );
+      }
+      const firstPdf = res.attachments.find((a) => a.pageCount);
+      if (firstPdf) {
+        showToast(`已解析 ${firstPdf.pageCount} 页 PDF${firstPdf.ocrUsed ? '（含扫描页 OCR）' : ''}`);
+      } else if (res.attachments.some((a) => a.ocrUsed)) {
+        showToast('已自动识别图中文字');
+      }
+    },
+    [showToast]
+  );
+
+  const handleIncomingScreenCapture = useCallback(
+    (cap: { id: string; dataUrl: string; extractedText?: string; timestamp: number; needsAccessibility?: boolean }) => {
+      if (cap.needsAccessibility || !cap.dataUrl) {
+        navigateTab('home');
+        showToast('请先开启「Zest 代操作助手」无障碍权限以支持下拉看屏');
+        return;
+      }
+      const att: ChatAttachment = {
+        id: cap.id || `cap-${Date.now()}`,
+        name: `屏幕截图-${new Date(cap.timestamp || Date.now()).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).replace(':', '')}.jpg`,
+        mimeType: 'image/jpeg',
+        size: Math.round((cap.dataUrl.length * 3) / 4),
+        kind: 'image',
+        dataUrl: cap.dataUrl,
+        previewUrl: cap.dataUrl,
+        extractedText: cap.extractedText || undefined,
+        ocrUsed: Boolean(cap.extractedText),
+      };
+      setActiveSideChatId(null);
+      setOpenPluginId(null);
+      setMainPendingAttachments([att]);
+      setMainQuickChips(['帮我回复', '提取文字', '记进日程', '识别记账', '翻译内容']);
+      navigateTab('home');
+      showToast(cap.extractedText ? '已截取当前屏幕并识文字' : '已截取当前屏幕');
+    },
+    [navigateTab, showToast]
   );
 
   const sendMessageRef = useRef(sendMessage);
@@ -2071,8 +2315,13 @@ export function App() {
       }
     };
     (async () => {
+      void hydrateMemoryFromNative().catch(() => {});
       const pending = await ccaBridge.consumePendingShare();
       if (!cancelled && pending.items.length > 0) handleIncomingShareRef.current(pending.items[0]);
+      const pendingCap = await ccaBridge.consumePendingScreenCapture?.().catch(() => null);
+      if (!cancelled && pendingCap?.item) handleIncomingScreenCapture(pendingCap.item);
+      const pendingUndos = await ccaBridge.consumeLedgerUndoEvents?.().catch(() => null);
+      if (!cancelled && pendingUndos?.ids?.length) setLedgerRefreshSignal((n) => n + 1);
       const logs = await ccaBridge.consumeNotificationActions();
       if (!cancelled && logs.items.length > 0) setActionLogs((prev) => [...logs.items, ...prev].slice(0, 40));
 
@@ -2083,19 +2332,23 @@ export function App() {
           if (ev.source === 'sms' && !cur.smsListenerEnabled) return;
           if (cur.filterOtp && /验证码|动态密码|动态码|校验码|verification code|OTP/i.test(`${ev.title} ${ev.body}`)) return;
           setEvents((prev) => [ev, ...prev.filter((p) => p.id !== ev.id)].slice(0, 120));
-          // Hard privacy gate: WeChat events stay strictly local for pickup cards / lockscreen big-code UI.
-          if (isWeChatEvent(ev)) return;
-          emitHostPluginEvent({ event: 'captured', payload: ev });
-          if (ev.source === 'sms') {
-            emitHostPluginEvent({ event: 'sms', payload: ev });
-          }
-          // Block 4: Fast local semantic analyzer (bills, 12306/flight, tracking numbers, food pickup, auto-clear collected)
+
+          // Always run local-only analyzer first so whitelisted payment notifications (including WeChat Pay)
+          // are recorded strictly locally into SQLite WITHOUT ever touching any LLM.
           analyzePhoneEventFast(ev, cur, { backfill: false })
             .then((res) => {
               if (res.changedReminders) refreshReminders();
               if (res.changedShipments) loadShipments();
+              if (res.changedLedger) setLedgerRefreshSignal((n) => n + 1);
             })
             .catch(() => {});
+
+          // Hard privacy gate: WeChat & payment events stay strictly local.
+          if (isWeChatEvent(ev) || ev.isPayment) return;
+          emitHostPluginEvent({ event: 'captured', payload: ev });
+          if (ev.source === 'sms') {
+            emitHostPluginEvent({ event: 'sms', payload: ev });
+          }
           const matched = matchesKeywords(`${ev.title} ${ev.body}`, cur.keywords, cur.filterOtp);
           if (matched.length > 0 && cur.autoSendCaptured) {
             const label = ev.source === 'sms' ? '新短信' : `新通知（${ev.app || '应用'}）`;
@@ -2106,6 +2359,19 @@ export function App() {
         })
       );
       await register(ccaBridge.addListener('shareReceived', (item) => handleIncomingShareRef.current(item)));
+      await register(ccaBridge.addListener('screenCaptureReady', (cap) => handleIncomingScreenCapture(cap)));
+      await register(
+        ccaBridge.addListener('ledgerChanged', (ev) => {
+          setLedgerRefreshSignal((n) => n + 1);
+          if (ev?.action === 'open_tab') {
+            setActiveSideChatId(null);
+            setOpenPluginId(null);
+            navigateTab('ledger');
+          } else if (ev?.action === 'undo') {
+            showToast('已撤销该笔自动记账');
+          }
+        })
+      );
       await register(ccaBridge.addListener('notificationAction', (log) => setActionLogs((prev) => [log, ...prev].slice(0, 40))));
       await register(ccaBridge.addListener('hubInbox', (item) => deliverProactiveItemsToChat([item])));
       await register(
@@ -2135,6 +2401,10 @@ export function App() {
           const s = backStateRef.current;
           if (s.lightboxOpen) {
             setLightboxImage(null);
+            return;
+          }
+          if (s.messageMenuOpen) {
+            setCloseMessageMenuSignal((n) => n + 1);
             return;
           }
           if (s.pluginMenuOpen) {
@@ -2194,15 +2464,16 @@ export function App() {
   }, [deliverProactiveItemsToChat, navigateTab, refreshCalendar, refreshInbox, refreshPermissions, showToast]);
 
   useEffect(() => {
-    if (!pluginMenuOpen && !lightboxImage) return;
+    if (!pluginMenuOpen && !lightboxImage && !pendingInterject) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (lightboxImage) setLightboxImage(null);
+      if (pendingInterject) setPendingInterject(null);
+      else if (lightboxImage) setLightboxImage(null);
       else if (pluginMenuOpen) setPluginMenuOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pluginMenuOpen, lightboxImage]);
+  }, [pluginMenuOpen, lightboxImage, pendingInterject]);
 
   const updateSettings = (patch: Partial<CcaSettings>) => {
     const nextTheme = patch.theme;
@@ -2341,7 +2612,7 @@ export function App() {
   };
 
   const pageTitle =
-    tab === 'feed' ? '动态' : tab === 'tasks' ? '目标' : tab === 'approvals' ? '审批' : '';
+    tab === 'feed' ? '动态' : tab === 'tasks' ? '目标' : tab === 'ledger' ? '账本' : tab === 'approvals' ? '审批' : '';
   const latestMainMsg = messages[messages.length - 1];
   const isWaitingFirstToken = Boolean(
     isMainStreaming &&
@@ -2641,6 +2912,15 @@ export function App() {
                 onDraftChange={setMainDraft}
                 pendingAttachments={mainPendingAttachments}
                 onPendingAttachmentsChange={setMainPendingAttachments}
+                onNativePickMedia={(src) => { void handleNativePickMedia(src, null); }}
+                quickChips={mainQuickChips}
+                onQuickChipClick={(chip) => {
+                  const atts = mainPendingAttachments;
+                  setMainQuickChips([]);
+                  setMainPendingAttachments([]);
+                  sendMessage(chip, { sideChatId: null, attachments: atts });
+                }}
+                onDismissQuickChips={() => setMainQuickChips([])}
                 taskMode={mainTaskMode}
                 onTaskModeChange={setMainTaskMode}
                 isStreaming={isMainStreaming}
@@ -2655,6 +2935,13 @@ export function App() {
                 onMarkActionExecuted={(msgId, actionKey) =>
                   handleMarkActionExecuted(null, msgId, actionKey)
                 }
+                onRecallMessage={(msgId) => handleRecallMessage(null, msgId)}
+                onRegenerateMessage={(msgId) => handleRegenerateMessage(null, msgId)}
+                onEditResendMessage={(msgId, newText, atts, replyTo) =>
+                  handleEditResendMessage(null, msgId, newText, atts, replyTo)
+                }
+                onMessageMenuOpenChange={setMessageMenuOpen}
+                closeMessageMenuSignal={closeMessageMenuSignal}
                 events={events}
                 calendarEvents={calendarEvents}
                 pendingShare={pendingShare}
@@ -2827,6 +3114,14 @@ export function App() {
               />
             )}
 
+            {tab === 'ledger' && (
+              <LedgerView
+                refreshSignal={ledgerRefreshSignal}
+                settings={settings}
+                onToast={showToast}
+              />
+            )}
+
             {tab === 'approvals' && (
               <ApprovalsView
                 pending={pendingApprovals}
@@ -2927,7 +3222,7 @@ export function App() {
       <SideChatWindow
         sideChat={activeSideChat}
         isStreaming={isActiveSideChatStreaming}
-        canEscapeClose={!sidebarOpen && !modelPickerOpen && !profileOpen && !lightboxImage}
+        canEscapeClose={!sidebarOpen && !modelPickerOpen && !profileOpen && !lightboxImage && !pendingInterject && !messageMenuOpen}
         events={events}
         calendarEvents={calendarEvents}
         settings={settings}
@@ -2944,6 +3239,13 @@ export function App() {
         onMarkActionExecuted={(sideId, msgId, actionKey) =>
           handleMarkActionExecuted(sideId, msgId, actionKey)
         }
+        onRecallMessage={(sideId, msgId) => handleRecallMessage(sideId, msgId)}
+        onRegenerateMessage={(sideId, msgId) => handleRegenerateMessage(sideId, msgId)}
+        onEditResendMessage={(sideId, msgId, newText, atts, replyTo) =>
+          handleEditResendMessage(sideId, msgId, newText, atts, replyTo)
+        }
+        onMessageMenuOpenChange={setMessageMenuOpen}
+        closeMessageMenuSignal={closeMessageMenuSignal}
         onPreviewImage={(url, alt) => setLightboxImage({ url, alt })}
         onOpenModelPicker={openModelPicker}
         onToast={showToast}
@@ -3079,6 +3381,60 @@ export function App() {
         onClose={() => setModelPickerOpen(false)}
         onToast={showToast}
       />
+
+      {pendingInterject && (
+        <div
+          className="fixed inset-0 z-[92] flex items-center justify-center px-5"
+          style={{ background: 'rgba(15, 23, 42, 0.42)', backdropFilter: 'blur(4px)' }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="确认是否插话"
+          onClick={() => setPendingInterject(null)}
+        >
+          <div
+            className="cca-card w-full max-w-[340px] p-5 flex flex-col gap-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="t-heading text-[16px]">Zest 正在回复中</div>
+            <div className="text-[13px] text-[var(--text-muted)] leading-relaxed">
+              当前回答尚未完成，是否立即打断并插话发送？
+            </div>
+            {(pendingInterject.text || pendingInterject.attachments?.length) && (
+              <div className="text-[12.5px] bg-[var(--surface-elevated)] text-[var(--text)] rounded-xl px-3 py-2 line-clamp-3 break-words">
+                {pendingInterject.text || `含 ${pendingInterject.attachments?.length || 0} 个附件`}
+              </div>
+            )}
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                className="cca-btn-ghost flex-1 py-2 text-[13px]"
+                onClick={() => setPendingInterject(null)}
+              >
+                继续等待
+              </button>
+              <button
+                type="button"
+                className="cca-btn-primary flex-1 py-2 text-[13px]"
+                onClick={() => {
+                  const p = pendingInterject;
+                  setPendingInterject(null);
+                  p.onConfirmClear?.();
+                  const stillStreaming = activeStreamsRef.current.has(p.sideChatId ?? 'main');
+                  sendMessage(p.text, {
+                    attachments: p.attachments,
+                    sideChatId: p.sideChatId,
+                    replyTo: p.replyTo,
+                    interject: stillStreaming,
+                    confirmedInterject: true,
+                  });
+                }}
+              >
+                确认插话
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {pendingMcpConfirm && (
         <div

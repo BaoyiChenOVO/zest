@@ -21,8 +21,10 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
     public static final String CHANNEL_DEFAULT = "cca_reminders";
     public static final String CHANNEL_URGENT = "cca_reminders_urgent";
     public static final String CHANNEL_BIG_CODE = "cca_big_code";
+    public static final String CHANNEL_LEDGER = "zest_ledger_silent";
 
     public static final String EXTRA_ID = "id";
+    public static final String EXTRA_LEDGER_ENTRY_ID = "ledgerEntryId";
     public static final String EXTRA_TITLE = "title";
     public static final String EXTRA_BODY = "body";
     public static final String EXTRA_URGENT = "urgent";
@@ -75,6 +77,51 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
             ch.setVibrationPattern(new long[]{0, 180, 100, 180});
             nm.createNotificationChannel(ch);
         }
+
+        if (nm.getNotificationChannel(CHANNEL_LEDGER) == null) {
+            NotificationChannel ch = new NotificationChannel(
+                CHANNEL_LEDGER,
+                "Zest 自动记账（静默）",
+                NotificationManager.IMPORTANCE_LOW
+            );
+            ch.setDescription("本地自动记账成功后的轻提示，支持一键撤销");
+            ch.enableVibration(false);
+            ch.setSound(null, null);
+            ch.setShowBadge(false);
+            nm.createNotificationChannel(ch);
+        }
+    }
+
+    public static void showLedgerToastNotification(Context ctx, String entryId, String title, String body) {
+        ensureChannels(ctx);
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+
+        int id = 5_800_000 + Math.abs((entryId != null ? entryId : title).hashCode() % 9000);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+
+        Intent openIntent = new Intent(ctx, MainActivity.class);
+        openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        openIntent.putExtra("zest_open_tab", "ledger");
+        PendingIntent contentPi = PendingIntent.getActivity(ctx, id + 1, openIntent, flags);
+
+        Intent undoIntent = new Intent(ctx, CcaNotificationActionReceiver.class);
+        undoIntent.setAction(CcaNotificationActionReceiver.ACTION_LEDGER_UNDO);
+        undoIntent.putExtra(EXTRA_ID, id);
+        undoIntent.putExtra(EXTRA_LEDGER_ENTRY_ID, entryId != null ? entryId : "");
+        PendingIntent undoPi = PendingIntent.getBroadcast(ctx, id + 2, undoIntent, flags);
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_LEDGER)
+            .setSmallIcon(R.drawable.ic_cca_notify)
+            .setContentTitle(title != null && !title.isEmpty() ? title : "已自动记一笔")
+            .setContentText(body != null ? body : "")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
+            .setAutoCancel(true)
+            .setContentIntent(contentPi)
+            .addAction(0, "撤销", undoPi);
+
+        nm.notify(id, builder.build());
     }
 
     public static void showBigCodeNotification(

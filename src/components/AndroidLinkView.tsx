@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlarmClock,
   Bell,
+  Database,
   RefreshCw,
+  ScanText,
   Send,
   ShieldCheck,
   Timer,
@@ -93,6 +95,11 @@ export const AndroidLinkView: React.FC<AndroidLinkViewProps> = ({
   onToast,
 }) => {
   const [secDir, setSecDir] = useState<'forward' | 'backward' | 'fade'>('fade');
+  const [dbStats, setDbStats] = useState<{ ftsMode: string; factsCount: number; episodesCount: number; ledgerCount: number } | null>(null);
+
+  useEffect(() => {
+    ccaBridge.dbGetStats().then(setDbStats).catch(() => {});
+  }, [section]);
 
   const handleSectionChange = (next: LinkSectionId) => {
     if (next === section) return;
@@ -225,6 +232,48 @@ export const AndroidLinkView: React.FC<AndroidLinkViewProps> = ({
       {/* 1. 锁屏提醒 */}
       {section === 'notify' && (
         <div className="flex flex-col">
+          {/* 下拉快捷磁贴 + 本地底座状态 */}
+          <div className="cca-section pt-1 pb-4 mb-3 border-b border-[var(--border)] flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[14px] font-semibold text-[var(--text)] flex items-center gap-1.5">
+                  <ScanText size={15} className="text-[var(--accent)]" />
+                  下拉快捷磁贴 · 星柚看屏幕
+                </div>
+                <div className="t-meta mt-0.5 leading-relaxed">
+                  任意 App 内下拉点一下即可静默截屏识文字，带去问星柚回复/翻译/记日程/记账。
+                </div>
+              </div>
+              <button
+                type="button"
+                className="cca-btn-primary py-1.5 px-3 text-[12px] shrink-0"
+                onClick={async () => {
+                  const res = await ccaBridge.requestAddQuickTile?.();
+                  onToast(res?.message || (res?.ok ? '已添加到下拉控制中心' : '请在控制中心编辑中手动添加'));
+                }}
+              >
+                一键添加
+              </button>
+            </div>
+            {dbStats && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11.5px] text-[var(--text-faint)]">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--surface-elevated)] text-[var(--text-muted)]">
+                  <Database size={11} />
+                  SQLite · {dbStats.ftsMode.toUpperCase()}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-[var(--surface-elevated)]">
+                  记忆 {dbStats.factsCount} 条 / 摘要 {dbStats.episodesCount}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-[var(--surface-elevated)]">
+                  账单 {dbStats.ledgerCount} 笔
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-[var(--surface-elevated)]">
+                  {isNativeAndroid ? '中文 OCR 已内置' : '中文 OCR（安卓端）'}
+                </span>
+              </div>
+            )}
+          </div>
+
           <div className="cca-section pt-1">
             <div className="flex items-center justify-between gap-2 mb-3">
               <h2 className="t-heading m-0">锁屏可交互提醒</h2>

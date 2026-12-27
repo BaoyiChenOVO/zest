@@ -12,10 +12,13 @@ import type {
   CalendarEventItem,
   CapturedEvent,
   ChatAttachment,
+  ChatMessage,
+  ChatReplyQuote,
   CompanionMood,
   CcaSettings,
   SideChatThread,
 } from '../types/cca';
+import { buildFollowUpExcerpt } from '../services/messageActions';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { useSmartAutoScroll } from '../hooks/useSmartAutoScroll';
 import { CompanionOrb } from './CompanionOrb';
@@ -48,6 +51,17 @@ interface SideChatWindowProps {
   ) => void;
   onAbortStream: (sideId: string) => void;
   onMarkActionExecuted: (sideId: string, msgId: string, actionKey: string) => void;
+  onRecallMessage?: (sideId: string, messageId: string) => void;
+  onRegenerateMessage?: (sideId: string, assistantMessageId: string) => void;
+  onEditResendMessage?: (
+    sideId: string,
+    userMessageId: string,
+    newText: string,
+    attachments?: ChatAttachment[],
+    replyTo?: ChatReplyQuote
+  ) => void;
+  onMessageMenuOpenChange?: (open: boolean) => void;
+  closeMessageMenuSignal?: number;
   onPreviewImage: (url: string, alt?: string) => void;
   onOpenModelPicker: () => void;
   onToast: (msg: string) => void;
@@ -72,6 +86,17 @@ interface SideChatBodyProps {
   onAbortStream: (sideId: string) => void;
   onClearMessages: (sideId: string) => void;
   onMarkActionExecuted: (sideId: string, msgId: string, actionKey: string) => void;
+  onRecallMessage?: (sideId: string, messageId: string) => void;
+  onRegenerateMessage?: (sideId: string, assistantMessageId: string) => void;
+  onEditResendMessage?: (
+    sideId: string,
+    userMessageId: string,
+    newText: string,
+    attachments?: ChatAttachment[],
+    replyTo?: ChatReplyQuote
+  ) => void;
+  onMessageMenuOpenChange?: (open: boolean) => void;
+  closeMessageMenuSignal?: number;
   onPreviewImage: (url: string, alt?: string) => void;
   onOpenModelPicker: () => void;
   onToast: (msg: string) => void;
@@ -93,6 +118,11 @@ const SideChatBody: React.FC<SideChatBodyProps> = ({
   onAbortStream,
   onClearMessages,
   onMarkActionExecuted,
+  onRecallMessage,
+  onRegenerateMessage,
+  onEditResendMessage,
+  onMessageMenuOpenChange,
+  closeMessageMenuSignal,
   onPreviewImage,
   onOpenModelPicker,
   onToast,
@@ -102,7 +132,25 @@ const SideChatBody: React.FC<SideChatBodyProps> = ({
   const input = draft;
   const setInput = onDraftChange;
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
+  const [replyToQuote, setReplyToQuote] = useState<ChatReplyQuote | null>(null);
+  const [editingMessage, setEditingMessage] = useState<{
+    id: string;
+    excerpt: string;
+    replyTo?: ChatReplyQuote;
+  } | null>(null);
+  const [composerFocusSignal, setComposerFocusSignal] = useState(0);
   const [happyActive, setHappyActive] = useState(false);
+
+  useEffect(() => {
+    if (messages.length === 0) {
+      setReplyToQuote(null);
+      setEditingMessage(null);
+      return;
+    }
+    if (editingMessage && !messages.some((m) => m.id === editingMessage.id)) {
+      setEditingMessage(null);
+    }
+  }, [messages, editingMessage]);
   const happyTimerRef = useRef<number | null>(null);
   const prevStreamingRef = useRef(isStreaming);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -176,22 +224,76 @@ const SideChatBody: React.FC<SideChatBodyProps> = ({
     }
   };
 
+  const handleFollowUp = (quote: ChatReplyQuote) => {
+    setEditingMessage(null);
+    setReplyToQuote(quote);
+    setComposerFocusSignal((n) => n + 1);
+  };
+
+  const handleStartEdit = (msg: ChatMessage) => {
+    setReplyToQuote(null);
+    setEditingMessage({
+      id: msg.id,
+      excerpt: buildFollowUpExcerpt(msg.content) || (msg.attachments?.length ? '含附件消息' : ''),
+      replyTo: msg.replyTo,
+    });
+    setInput(msg.content);
+    setPendingAttachments(msg.attachments ? [...msg.attachments] : []);
+    setComposerFocusSignal((n) => n + 1);
+  };
+
+  const handleCancelEdit = () => {
+    setEditingMessage(null);
+    setInput('');
+    setPendingAttachments([]);
+  };
+
   const handleSubmit = () => {
     const trimmed = input.trim();
     const atts = pendingAttachments;
     if (!trimmed && atts.length === 0) return;
     onComposerMenuOpenChange(false);
-    setInput('');
-    setPendingAttachments([]);
+    if (editingMessage) {
+      const targetEdit = editingMessage;
+      setEditingMessage(null);
+      setInput('');
+      setPendingAttachments([]);
+      if (onEditResendMessage) {
+        onEditResendMessage(
+          sideChat.id,
+          targetEdit.id,
+          trimmed,
+          atts.length > 0 ? atts : undefined,
+          targetEdit.replyTo
+        );
+      } else {
+        onSendMessage(sideChat.id, trimmed, {
+          attachments: atts.length > 0 ? atts : undefined,
+          replyTo: targetEdit.replyTo,
+        });
+      }
+      return;
+    }
+    const currentQuote = replyToQuote ?? undefined;
     if (isStreaming) {
       onSendMessage(sideChat.id, trimmed, {
         attachments: atts.length > 0 ? atts : undefined,
         interject: true,
+        replyTo: currentQuote,
+        onConfirmInterject: () => {
+          setInput('');
+          setPendingAttachments([]);
+          setReplyToQuote(null);
+        },
       });
       return;
     }
+    setInput('');
+    setPendingAttachments([]);
+    setReplyToQuote(null);
     onSendMessage(sideChat.id, trimmed, {
       attachments: atts.length > 0 ? atts : undefined,
+      replyTo: currentQuote,
     });
   };
 
@@ -270,6 +372,18 @@ const SideChatBody: React.FC<SideChatBodyProps> = ({
               onMarkActionExecuted={(msgId, actionKey) =>
                 onMarkActionExecuted(sideChat.id, msgId, actionKey)
               }
+              onFollowUp={handleFollowUp}
+              onRecallMessage={
+                onRecallMessage ? (msgId) => onRecallMessage(sideChat.id, msgId) : undefined
+              }
+              onRegenerateMessage={
+                onRegenerateMessage
+                  ? (msgId) => onRegenerateMessage(sideChat.id, msgId)
+                  : undefined
+              }
+              onEditMessage={handleStartEdit}
+              onMenuOpenChange={onMessageMenuOpenChange}
+              closeMenuSignal={closeMessageMenuSignal}
               onToast={onToast}
             />
           </div>
@@ -304,7 +418,7 @@ const SideChatBody: React.FC<SideChatBodyProps> = ({
           menuOpen={composerMenuOpen}
           onMenuOpenChange={onComposerMenuOpenChange}
           isStreaming={isStreaming}
-          placeholder={isStreaming ? '输入内容可随时插话…' : '在旁聊中发消息…'}
+          placeholder={isStreaming ? '回复中，发送前会询问是否插话…' : '在旁聊中发消息…'}
           showTaskMode={false}
           onSubmit={handleSubmit}
           onAbortStream={() => onAbortStream(sideChat.id)}
@@ -314,6 +428,11 @@ const SideChatBody: React.FC<SideChatBodyProps> = ({
           canClear={messages.length > 0}
           clearLabel="清空当前旁聊"
           onClearMessages={() => onClearMessages(sideChat.id)}
+          replyTo={replyToQuote}
+          onClearReplyTo={() => setReplyToQuote(null)}
+          editingMessage={editingMessage}
+          onCancelEdit={handleCancelEdit}
+          focusSignal={composerFocusSignal}
           theme={settings.theme}
         />
       </div>
@@ -337,6 +456,11 @@ export const SideChatWindow: React.FC<SideChatWindowProps> = ({
   onSendMessage,
   onAbortStream,
   onMarkActionExecuted,
+  onRecallMessage,
+  onRegenerateMessage,
+  onEditResendMessage,
+  onMessageMenuOpenChange,
+  closeMessageMenuSignal,
   onPreviewImage,
   onOpenModelPicker,
   onToast,
@@ -549,6 +673,11 @@ export const SideChatWindow: React.FC<SideChatWindowProps> = ({
           onAbortStream={onAbortStream}
           onClearMessages={onClearMessages}
           onMarkActionExecuted={onMarkActionExecuted}
+          onRecallMessage={onRecallMessage}
+          onRegenerateMessage={onRegenerateMessage}
+          onEditResendMessage={onEditResendMessage}
+          onMessageMenuOpenChange={onMessageMenuOpenChange}
+          closeMessageMenuSignal={closeMessageMenuSignal}
           onPreviewImage={onPreviewImage}
           onOpenModelPicker={onOpenModelPicker}
           onToast={onToast}

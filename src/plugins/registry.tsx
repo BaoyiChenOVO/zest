@@ -1,5 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Bell, Calendar, Copy, Package, Plus, RefreshCw, Trash2, Truck } from 'lucide-react';
+import {
+  ArrowUpRight,
+  Bell,
+  Calendar,
+  Check,
+  ChevronDown,
+  Copy,
+  MessageCircle,
+  Package,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Tag,
+  Trash2,
+  Truck,
+} from 'lucide-react';
 import { ccaBridge } from '../bridge/ccaBridge';
 import { prefersReducedMotion } from '../hooks/useAnimatedPresence';
 import type {
@@ -9,6 +24,15 @@ import type {
   ShipmentItem,
 } from '../types/cca';
 import { extractPickupCodes, isWeChatEvent, type PickupInfo } from '../services/actions';
+import {
+  formatRelativePickupDate,
+  loadPickupNotes,
+  resolvePickupDetail,
+  savePickupNote,
+  stripLeadingSmsSender,
+  type PickupResolvedDetail,
+  type RelativePickupDate,
+} from '../services/pickupMeta';
 
 export interface CcaPluginContext {
   events: CapturedEvent[];
@@ -235,7 +259,7 @@ const SwipeToDeleteRow: React.FC<{
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (deletingRef.current) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if ((e.target as HTMLElement | null)?.closest('.cca-swipe-action')) return;
+    if ((e.target as HTMLElement | null)?.closest('.cca-swipe-action, input, textarea, [data-no-swipe="true"]')) return;
     const baseOffset = isOpen ? -SWIPE_ACTION_WIDTH : 0;
     gestureRef.current = {
       active: true,
@@ -421,49 +445,310 @@ const SwipeToDeleteRow: React.FC<{
   );
 };
 
+const ITEM_SOURCE_LABELS: Record<PickupResolvedDetail['itemSource'], string> = {
+  custom: '手动备注',
+  label: '订单标注',
+  parsed: '自动识别',
+  matched: '关联订单',
+  none: '',
+};
+
+const DATE_BADGE_CLASSES: Record<RelativePickupDate['bucket'], string> = {
+  today: 'bg-[var(--ok-soft)] text-[var(--ok)]',
+  yesterday: 'bg-[var(--amber-soft)] text-[var(--amber)]',
+  earlier: 'bg-[var(--surface-elevated)] text-[var(--text-muted)]',
+};
+
+const PickupDetailPanel: React.FC<{
+  isOpen: boolean;
+  detail: PickupResolvedDetail;
+  dateInfo: RelativePickupDate;
+  station?: string;
+  sourceOrigin: string;
+  carrierOrPlatformHint: string;
+  editingNoteKey: string | null;
+  noteDraft: string;
+  onStartEditNote: (key: string, current: string) => void;
+  onNoteDraftChange: (val: string) => void;
+  onSaveNote: (key: string, val: string) => void;
+  onCancelEditNote: () => void;
+  onCopyValue: (val: string, label?: string) => void;
+  copyActionLabel?: string;
+  copyActionValue?: string;
+  traces?: Array<{ time: string; context: string }>;
+  isWeChat?: boolean;
+  onAskZest?: () => void;
+  markDoneLabel: string;
+  onMarkDone: () => void;
+}> = ({
+  isOpen,
+  detail,
+  dateInfo,
+  station,
+  sourceOrigin,
+  carrierOrPlatformHint,
+  editingNoteKey,
+  noteDraft,
+  onStartEditNote,
+  onNoteDraftChange,
+  onSaveNote,
+  onCancelEditNote,
+  onCopyValue,
+  copyActionLabel,
+  copyActionValue,
+  traces,
+  isWeChat,
+  onAskZest,
+  markDoneLabel,
+  onMarkDone,
+}) => {
+  const isEditing = editingNoteKey === detail.noteKey;
+  const sourceBadge = ITEM_SOURCE_LABELS[detail.itemSource];
+
+  return (
+    <div
+      className="cca-accordion cca-pickup-accordion"
+      data-open={isOpen ? 'true' : 'false'}
+      aria-hidden={!isOpen}
+      data-no-swipe="true"
+    >
+      <div className="cca-accordion-inner">
+        <div className="rounded-[14px] bg-[var(--surface-elevated)]/85 border border-[var(--border)] px-3 py-2.5 mb-2.5 flex flex-col gap-2 text-[12.5px]">
+          {/* Item name / custom note ("是什么东西") */}
+          {isEditing ? (
+            <form
+              className="flex items-center gap-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                onSaveNote(detail.noteKey, noteDraft);
+              }}
+            >
+              <input
+                autoFocus
+                className="cca-field py-1 px-2 text-[12.5px] flex-1 min-w-0"
+                value={noteDraft}
+                onChange={(e) => onNoteDraftChange(e.target.value)}
+                placeholder="记一下是什么（如：手机壳、日用品）"
+              />
+              <button type="submit" className="cca-btn-primary py-1 px-2.5 text-[11.5px] shrink-0">
+                保存
+              </button>
+              <button
+                type="button"
+                className="cca-btn-ghost py-1 px-2 text-[11.5px] shrink-0"
+                onClick={onCancelEditNote}
+              >
+                取消
+              </button>
+            </form>
+          ) : (
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-1.5 flex-wrap min-w-0 flex-1">
+                <Tag size={12} className="text-[var(--accent)] shrink-0" />
+                {detail.itemName ? (
+                  <>
+                    <span className="text-[var(--text-muted)] shrink-0">物品：</span>
+                    <span className="text-[var(--text)] font-semibold break-words">{detail.itemName}</span>
+                    {sourceBadge && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-[var(--surface)] border border-[var(--border)] text-[var(--text-muted)] text-[10.5px] font-medium shrink-0">
+                        {sourceBadge}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span className="text-[var(--text-muted)]">
+                    {carrierOrPlatformHint} · 短信未注明商品名
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 text-[11.5px] text-[var(--accent)] bg-transparent border-0 p-0 font-medium shrink-0"
+                onClick={() => onStartEditNote(detail.noteKey, detail.itemSource === 'custom' ? detail.itemName : '')}
+              >
+                <Pencil size={11} />
+                {detail.itemName ? '修改' : '记一下'}
+              </button>
+            </div>
+          )}
+
+          {/* Structured metadata */}
+          <div className="flex flex-col gap-1 text-[12px] text-[var(--text-muted)]">
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-[var(--text-faint)] shrink-0">时间</span>
+              <span className="tabular text-[var(--text)]/90">{dateInfo.dateTimeLabel}</span>
+            </div>
+            {station && (
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-[var(--text-faint)] shrink-0">地点</span>
+                <span className="text-[var(--text)]/90 break-words min-w-0">{station}</span>
+              </div>
+            )}
+            {(detail.trackingNo || detail.trackingTail) && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[var(--text-faint)] shrink-0">单号</span>
+                {detail.trackingNo ? (
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 text-[var(--text)]/90 tabular bg-transparent border-0 p-0 font-medium"
+                    onClick={() => onCopyValue(detail.trackingNo, `已复制单号 ${detail.trackingNo}`)}
+                  >
+                    <span className="break-all">{detail.trackingNo}</span>
+                    <Copy size={11} className="text-[var(--text-faint)] shrink-0" />
+                  </button>
+                ) : (
+                  <span className="tabular text-[var(--text)]/90">尾号 {detail.trackingTail}</span>
+                )}
+              </div>
+            )}
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-[var(--text-faint)] shrink-0">来源</span>
+              <span className="text-[var(--text)]/90">
+                {sourceOrigin}
+                {detail.platform ? ` · ${detail.platform}` : ''}
+              </span>
+            </div>
+          </div>
+
+          {/* Raw message / logistics trace */}
+          {(detail.fullBody || detail.matchedSummary) && (
+            <div className="cca-pickup-raw-text rounded-[10px] bg-[var(--surface)] border border-[var(--border)] px-2.5 py-2 text-[12px] leading-relaxed text-[var(--text)]/85 break-words whitespace-pre-wrap">
+              {detail.fullBody || detail.matchedSummary}
+            </div>
+          )}
+
+          {detail.fullBody && detail.matchedSummary && detail.matchedSummary !== detail.fullBody && (
+            <div className="cca-pickup-raw-text rounded-[10px] bg-[var(--surface)] border border-[var(--border)] px-2.5 py-2 text-[11.5px] leading-relaxed text-[var(--text-muted)] break-words whitespace-pre-wrap">
+              <div className="text-[10.5px] font-medium text-[var(--accent)] mb-0.5">关联线索</div>
+              {detail.matchedSummary}
+            </div>
+          )}
+
+          {traces && traces.length > 0 && (
+            <div className="flex flex-col gap-1 pt-0.5">
+              <div className="text-[11px] font-medium text-[var(--text-faint)]">最近物流</div>
+              {traces.slice(0, 4).map((t, idx) => (
+                <div key={`${t.time}-${idx}`} className="text-[11.5px] leading-snug text-[var(--text)]/80">
+                  {t.time && <span className="tabular text-[var(--text-faint)] mr-1.5">{t.time}</span>}
+                  <span className="break-words">{t.context}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Quick action bar */}
+          <div className="flex items-center gap-1.5 flex-wrap pt-1.5 border-t border-[var(--border)]">
+            {copyActionLabel && copyActionValue && (
+              <button
+                type="button"
+                className="cca-btn-ghost py-1 px-2.5 text-[11.5px]"
+                onClick={() => onCopyValue(copyActionValue)}
+              >
+                <Copy size={12} />
+                {copyActionLabel}
+              </button>
+            )}
+            {!isWeChat && onAskZest && (
+              <button
+                type="button"
+                className="cca-btn-ghost py-1 px-2.5 text-[11.5px]"
+                onClick={onAskZest}
+              >
+                <MessageCircle size={12} />
+                问 Zest
+              </button>
+            )}
+            <button
+              type="button"
+              className="cca-btn-ghost py-1 px-2.5 text-[11.5px] ml-auto"
+              onClick={onMarkDone}
+            >
+              <Check size={12} />
+              {markDoneLabel}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const PickupCard: React.FC<{
   items: PendingPickupEntry[];
   shipments: ShipmentItem[];
+  allEvents: CapturedEvent[];
   onMarkCollected: (id: string, code?: string) => void;
   onOpenInbox: () => void;
   onRefreshInbox: () => void;
   onRefreshShipments?: () => void;
   onAddShipment?: (payload: { trackingNo?: string; pickupCode?: string; label?: string }) => void;
+  onSendPrompt?: (text: string) => void;
   onToast: (msg: string) => void;
 }> = ({
   items,
   shipments,
+  allEvents,
   onMarkCollected,
   onOpenInbox,
   onRefreshInbox,
   onRefreshShipments,
   onAddShipment,
+  onSendPrompt,
   onToast,
 }) => {
   const [expanded, setExpanded] = useState(false);
+  const [expandedRowKey, setExpandedRowKey] = useState<string | null>(null);
   const [addingTracking, setAddingTracking] = useState(false);
   const [trackInput, setTrackInput] = useState('');
   const [trackLabel, setTrackLabel] = useState('');
   const [openRowKey, setOpenRowKey] = useState<string | null>(null);
+  const [customNotes, setCustomNotes] = useState<Record<string, string>>(() => loadPickupNotes());
+  const [editingNoteKey, setEditingNoteKey] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+
   const visible = expanded ? items : items.slice(0, 4);
   const activeShipments = shipments
     .filter((s) => s.status !== 'signed' && !s.pickupCode && !s.trackingNo.startsWith('PICKUP-'))
     .slice(0, 6);
+  const totalCount = items.length + activeShipments.length;
   const hasRows = visible.length > 0 || activeShipments.length > 0;
 
-  const handleCopy = async (code: string) => {
+  const handleCopy = async (code: string, customToast?: string) => {
     const ok = await copyText(code);
-    onToast(ok ? `已复制 ${code}` : '复制失败');
+    onToast(ok ? customToast || `已复制 ${code}` : '复制失败');
+  };
+
+  const toggleDetailRow = (rowKey: string) => {
+    setExpandedRowKey((prev) => {
+      const next = prev === rowKey ? null : rowKey;
+      if (next !== prev) {
+        setEditingNoteKey(null);
+      }
+      return next;
+    });
+  };
+
+  const handleSaveNote = (noteKey: string, val: string) => {
+    const updated = savePickupNote(noteKey, val);
+    setCustomNotes(updated);
+    setEditingNoteKey(null);
+    setNoteDraft('');
+    onToast(val.trim() ? '已记住物品备注' : '已清除备注');
   };
 
   return (
     <div className="cca-card px-4 py-3.5">
       <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--border)]">
-        <span className="flex items-center gap-1.5 font-semibold text-[var(--text)]">
-          <Package size={15} className="text-[var(--accent)]" />
-          取件 / 取餐 / 快递（{items.length + activeShipments.length}）
+        <span className="flex items-center gap-1.5 font-semibold text-[var(--text)] min-w-0">
+          <Package size={15} className="text-[var(--accent)] shrink-0" />
+          <span className="whitespace-nowrap">取件与快递</span>
+          {totalCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-[var(--surface-elevated)] text-[var(--text-muted)] text-[11px] font-semibold tabular shrink-0">
+              {totalCount}
+            </span>
+          )}
         </span>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1 shrink-0">
           {onAddShipment && (
             <button
               type="button"
@@ -489,26 +774,13 @@ const PickupCard: React.FC<{
           >
             <RefreshCw size={13} />
           </button>
-          {items.length > 4 ? (
-            <button
-              type="button"
-              className="text-[var(--text-meta)] text-[var(--accent)] bg-transparent border-0 p-0 font-medium"
-              onClick={() => {
-                setOpenRowKey(null);
-                setExpanded((v) => !v);
-              }}
-            >
-              {expanded ? '收起' : '展开全部'}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="text-[var(--text-meta)] text-[var(--accent)] bg-transparent border-0 p-0 font-medium"
-              onClick={onOpenInbox}
-            >
-              记录
-            </button>
-          )}
+          <button
+            type="button"
+            className="text-[var(--text-meta)] text-[var(--accent)] bg-transparent border-0 p-0 px-1 font-medium whitespace-nowrap shrink-0"
+            onClick={onOpenInbox}
+          >
+            记录
+          </button>
         </div>
       </div>
 
@@ -553,13 +825,35 @@ const PickupCard: React.FC<{
           <div className="t-meta py-3 text-center">暂时没有待取包裹，和 Zest 说或点 + 添加</div>
         )}
         {visible.map(({ ev, code, carrier, station, deadline, kind, label, isFromChat }) => {
-          const metaParts = [label, carrier, station]
-            .filter((part, idx, arr): part is string => Boolean(part) && arr.indexOf(part) === idx && (idx === 0 || !String(arr[0] || '').includes(part || '')));
-          const sourceLabel = metaParts.join(' · ') || ev.app;
+          const metaParts = [carrier, station]
+            .filter((part, idx, arr): part is string => Boolean(part) && arr.indexOf(part) === idx);
+          const sourceLabel = metaParts.join(' · ') || stripLeadingSmsSender(ev.app || '') || '待取件';
           const isFood = kind === 'food';
           const isWeChat = isWeChatEvent(ev);
           const bigCodeLabel = isFood ? '取餐码' : kind === 'locker' ? '外卖柜' : '取件码';
           const rowKey = `pickup-${ev.id}`;
+          const isDetailOpen = expandedRowKey === rowKey;
+          const dateInfo = formatRelativePickupDate(ev.timestamp);
+          const detail = resolvePickupDetail({
+            id: ev.id,
+            code,
+            label,
+            carrier,
+            title: ev.title,
+            body: ev.body,
+            timestamp: ev.timestamp,
+            events: allEvents,
+            shipments,
+            customNotes,
+          });
+          const sourceOrigin = isFromChat
+            ? '对话'
+            : ev.source === 'sms'
+              ? '短信'
+              : ev.source === 'notification'
+                ? '通知'
+                : '本地';
+
           return (
             <SwipeToDeleteRow
               key={rowKey}
@@ -569,69 +863,141 @@ const PickupCard: React.FC<{
               onDelete={() => onMarkCollected(ev.id, code)}
               ariaLabel={`删去${bigCodeLabel} ${code}`}
             >
-              <div className="flex items-center justify-between gap-2.5 py-2.5">
-                <button
-                  type="button"
-                  className="min-w-0 flex-1 text-left bg-transparent border-0 p-0 cca-card-press"
-                  onClick={() => handleCopy(code)}
-                >
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span
-                      className={`font-bold tracking-tight tabular ${
-                        isFood ? 'text-[22px] text-[var(--accent)] leading-tight' : 'text-[17px] text-[var(--text)]'
-                      }`}
-                    >
-                      {code}
-                    </span>
-                    <Copy size={12} className="text-[var(--text-faint)] shrink-0" />
-                    {isFood && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-medium shrink-0">
-                        取餐码
-                      </span>
-                    )}
-                    {kind === 'locker' && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-[var(--amber-soft)] text-[var(--amber)] text-[11px] font-medium shrink-0">
-                        外卖柜
-                      </span>
-                    )}
-                    {deadline && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-medium shrink-0">
-                        {deadline}
-                      </span>
-                    )}
-                    {isWeChat && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-[var(--surface-elevated)] text-[var(--text-muted)] text-[11px] font-medium shrink-0">
-                        微信 · 仅本地
-                      </span>
-                    )}
-                    {isFromChat && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-[var(--surface-elevated)] text-[var(--text-muted)] text-[11px] font-medium shrink-0">
-                        聊过
-                      </span>
-                    )}
-                  </div>
-                  <div className="t-meta truncate mt-0.5">
-                    {sourceLabel} · {formatShortTime(ev.timestamp)}
-                  </div>
-                </button>
-                <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex flex-col">
+                <div className="flex items-start justify-between gap-2 py-2.5">
                   <button
                     type="button"
-                    aria-label={`锁屏大字显示${bigCodeLabel}`}
-                    className="cca-icon-btn w-8 h-8"
-                    onClick={async () => {
-                      await ccaBridge.showBigCodeNotification({
-                        brand: carrier || ev.app || (isFood ? '餐饮取餐' : '快递取件'),
-                        code,
-                        detail: station || ev.body.slice(0, 60),
-                        label: bigCodeLabel,
-                      });
-                      onToast(`已将${bigCodeLabel} ${code} 置顶到锁屏`);
-                    }}
+                    aria-expanded={isDetailOpen}
+                    className="min-w-0 flex-1 text-left bg-transparent border-0 p-0 cca-card-press"
+                    onClick={() => toggleDetailRow(rowKey)}
                   >
-                    <Bell size={14} className="text-[var(--accent)]" />
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span
+                        className={`font-bold tracking-tight tabular ${
+                          isFood ? 'text-[21px] text-[var(--accent)] leading-tight' : 'text-[17px] text-[var(--text)] leading-tight'
+                        }`}
+                      >
+                        {code}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[10.5px] font-medium shrink-0 tabular ${DATE_BADGE_CLASSES[dateInfo.bucket]}`}
+                      >
+                        {dateInfo.shortDayLabel}
+                      </span>
+                      {isFood && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[10.5px] font-medium shrink-0">
+                          取餐码
+                        </span>
+                      )}
+                      {kind === 'locker' && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-[var(--amber-soft)] text-[var(--amber)] text-[10.5px] font-medium shrink-0">
+                          外卖柜
+                        </span>
+                      )}
+                      {deadline && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[10.5px] font-medium shrink-0">
+                          {deadline}
+                        </span>
+                      )}
+                      {isWeChat && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-[var(--surface-elevated)] text-[var(--text-muted)] text-[10.5px] font-medium shrink-0">
+                          微信 · 仅本地
+                        </span>
+                      )}
+                      {isFromChat && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-[var(--surface-elevated)] text-[var(--text-muted)] text-[10.5px] font-medium shrink-0">
+                          聊过
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between gap-2 mt-0.5">
+                      <span className="t-meta text-[12px] truncate min-w-0 flex-1">
+                        {detail.itemName ? (
+                          <>
+                            <span className="text-[var(--text)] font-medium">{detail.itemName}</span>
+                            {' · '}
+                            {sourceLabel}
+                          </>
+                        ) : (
+                          sourceLabel
+                        )}
+                      </span>
+                      <span className="flex items-center gap-0.5 shrink-0 text-[11.5px] text-[var(--text-faint)] tabular">
+                        {dateInfo.timeLabel}
+                        <ChevronDown
+                          size={13}
+                          className="transition-transform duration-200"
+                          style={{ transform: isDetailOpen ? 'rotate(180deg)' : undefined }}
+                        />
+                      </span>
+                    </div>
                   </button>
+                  <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                    <button
+                      type="button"
+                      aria-label={`复制${bigCodeLabel} ${code}`}
+                      className="cca-icon-btn w-7 h-7"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleCopy(code);
+                      }}
+                    >
+                      <Copy size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`锁屏大字显示${bigCodeLabel}`}
+                      className="cca-icon-btn w-7 h-7"
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        await ccaBridge.showBigCodeNotification({
+                          brand: carrier || ev.app || (isFood ? '餐饮取餐' : '快递取件'),
+                          code,
+                          detail: station || ev.body.slice(0, 60),
+                          label: bigCodeLabel,
+                        });
+                        onToast(`已将${bigCodeLabel} ${code} 置顶到锁屏`);
+                      }}
+                    >
+                      <Bell size={13} className="text-[var(--accent)]" />
+                    </button>
+                  </div>
                 </div>
+
+                <PickupDetailPanel
+                  isOpen={isDetailOpen}
+                  detail={detail}
+                  dateInfo={dateInfo}
+                  station={station}
+                  sourceOrigin={sourceOrigin}
+                  carrierOrPlatformHint={`${detail.platform || carrier || (isFood ? '餐饮' : '快递')}包裹`}
+                  editingNoteKey={editingNoteKey}
+                  noteDraft={noteDraft}
+                  onStartEditNote={(k, cur) => {
+                    setEditingNoteKey(k);
+                    setNoteDraft(cur);
+                  }}
+                  onNoteDraftChange={setNoteDraft}
+                  onSaveNote={handleSaveNote}
+                  onCancelEditNote={() => {
+                    setEditingNoteKey(null);
+                    setNoteDraft('');
+                  }}
+                  onCopyValue={handleCopy}
+                  copyActionLabel={`复制${bigCodeLabel}`}
+                  copyActionValue={code}
+                  isWeChat={isWeChat}
+                  onAskZest={
+                    !isWeChat && onSendPrompt
+                      ? () =>
+                          onSendPrompt(
+                            `帮我看看这个${isFood ? '取餐' : '快递'}可能是我买的什么东西：\n${bigCodeLabel}：${code}\n来源：${sourceLabel}\n时间：${dateInfo.dateTimeLabel}${detail.fullBody ? `\n消息：${detail.fullBody}` : ''}`
+                          )
+                      : undefined
+                  }
+                  markDoneLabel="标记已取"
+                  onMarkDone={() => onMarkCollected(ev.id, code)}
+                />
               </div>
             </SwipeToDeleteRow>
           );
@@ -640,6 +1006,39 @@ const PickupCard: React.FC<{
         {activeShipments.map((shp) => {
           const rowKey = `shp-${shp.id}`;
           const displayTitle = shp.label || shp.carrierName;
+          const isDetailOpen = expandedRowKey === rowKey;
+          const shpTs = shp.updatedAt || shp.createdAt;
+          const dateInfo = formatRelativePickupDate(shpTs);
+          const hasRealTracking =
+            Boolean(shp.trackingNo) &&
+            !shp.trackingNo.startsWith('MANUAL-') &&
+            !shp.trackingNo.startsWith('PICKUP-');
+          const detail = resolvePickupDetail({
+            id: shp.id,
+            code: shp.pickupCode,
+            trackingNo: shp.trackingNo,
+            smsEventId: shp.smsEventId,
+            label: shp.label,
+            carrier: shp.carrierName,
+            title: displayTitle,
+            body: shp.latestTrace || '',
+            timestamp: shpTs,
+            events: allEvents,
+            shipments,
+            customNotes,
+          });
+          const cleanedPreview = stripLeadingSmsSender(shp.latestTrace || shp.trackingNo);
+          const sourceOrigin =
+            shp.source === 'chat'
+              ? '对话'
+              : shp.source === 'manual'
+                ? '手动'
+                : shp.source === 'notification'
+                  ? '通知'
+                  : shp.source === 'sms'
+                    ? '短信'
+                    : '物流记录';
+
           return (
             <SwipeToDeleteRow
               key={rowKey}
@@ -649,46 +1048,129 @@ const PickupCard: React.FC<{
               onDelete={() => onMarkCollected(shp.smsEventId || shp.id, shp.pickupCode || shp.trackingNo)}
               ariaLabel={`删去快递 ${displayTitle}`}
             >
-              <div className="py-2.5 flex items-start justify-between gap-2.5">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <Truck size={13} className="text-[var(--accent)] shrink-0" />
-                    <span className="font-medium text-[var(--text)] text-[13.5px] truncate">
-                      {displayTitle}
-                    </span>
-                    <span
-                      className={`px-1.5 py-0.5 rounded-full text-[11px] font-medium shrink-0 ${
-                        shp.status === 'out_for_delivery' || shp.status === 'arrived'
-                          ? 'bg-[var(--amber-soft)] text-[var(--amber)]'
-                          : 'bg-[var(--surface-elevated)] text-[var(--text-muted)]'
-                      }`}
-                    >
-                      {shp.statusLabel}
-                    </span>
-                  </div>
-                  <div className="t-meta text-[12px] line-clamp-1 mt-0.5">
-                    {shp.latestTrace || shp.trackingNo}
-                  </div>
-                </div>
-                {!shp.trackingNo.startsWith('MANUAL-') && !shp.trackingNo.startsWith('PICKUP-') && (
+              <div className="flex flex-col">
+                <div className="py-2.5 flex items-start justify-between gap-2">
                   <button
                     type="button"
-                    className="text-[11.5px] text-[var(--text-faint)] bg-transparent border-0 p-1 tabular shrink-0"
-                    onClick={() => handleCopy(shp.trackingNo)}
+                    aria-expanded={isDetailOpen}
+                    className="min-w-0 flex-1 text-left bg-transparent border-0 p-0 cca-card-press"
+                    onClick={() => toggleDetailRow(rowKey)}
                   >
-                    {shp.trackingNo.slice(-6)}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <Truck size={13} className="text-[var(--accent)] shrink-0" />
+                      <span className="font-medium text-[var(--text)] text-[13.5px] truncate">
+                        {displayTitle}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[10.5px] font-medium shrink-0 ${
+                          shp.status === 'out_for_delivery' || shp.status === 'arrived'
+                            ? 'bg-[var(--amber-soft)] text-[var(--amber)]'
+                            : 'bg-[var(--surface-elevated)] text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {shp.statusLabel}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[10.5px] font-medium shrink-0 tabular ${DATE_BADGE_CLASSES[dateInfo.bucket]}`}
+                      >
+                        {dateInfo.shortDayLabel}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 mt-0.5">
+                      <span className="t-meta text-[12px] truncate min-w-0 flex-1">
+                        {detail.itemName ? (
+                          <>
+                            <span className="text-[var(--text)] font-medium">{detail.itemName}</span>
+                            {' · '}
+                            {cleanedPreview}
+                          </>
+                        ) : (
+                          cleanedPreview
+                        )}
+                      </span>
+                      <span className="flex items-center gap-0.5 shrink-0 text-[11.5px] text-[var(--text-faint)] tabular">
+                        {dateInfo.timeLabel}
+                        <ChevronDown
+                          size={13}
+                          className="transition-transform duration-200"
+                          style={{ transform: isDetailOpen ? 'rotate(180deg)' : undefined }}
+                        />
+                      </span>
+                    </div>
                   </button>
-                )}
+                  {hasRealTracking && (
+                    <button
+                      type="button"
+                      className="text-[11.5px] text-[var(--text-faint)] bg-transparent border-0 p-1 tabular shrink-0"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleCopy(shp.trackingNo, `已复制单号 ${shp.trackingNo}`);
+                      }}
+                    >
+                      {shp.trackingNo.slice(-6)}
+                    </button>
+                  )}
+                </div>
+
+                <PickupDetailPanel
+                  isOpen={isDetailOpen}
+                  detail={detail}
+                  dateInfo={dateInfo}
+                  station={shp.station}
+                  sourceOrigin={sourceOrigin}
+                  carrierOrPlatformHint={`${detail.platform || shp.carrierName || '快递'}包裹`}
+                  editingNoteKey={editingNoteKey}
+                  noteDraft={noteDraft}
+                  onStartEditNote={(k, cur) => {
+                    setEditingNoteKey(k);
+                    setNoteDraft(cur);
+                  }}
+                  onNoteDraftChange={setNoteDraft}
+                  onSaveNote={handleSaveNote}
+                  onCancelEditNote={() => {
+                    setEditingNoteKey(null);
+                    setNoteDraft('');
+                  }}
+                  onCopyValue={handleCopy}
+                  copyActionLabel={hasRealTracking ? '复制单号' : undefined}
+                  copyActionValue={hasRealTracking ? shp.trackingNo : undefined}
+                  traces={shp.traces}
+                  onAskZest={
+                    onSendPrompt
+                      ? () =>
+                          onSendPrompt(
+                            `帮我看看这个快递可能是我买的什么东西：\n承运方：${displayTitle}\n状态：${shp.statusLabel}\n时间：${dateInfo.dateTimeLabel}${detail.trackingNo ? `\n单号：${detail.trackingNo}` : ''}${detail.fullBody ? `\n消息：${detail.fullBody}` : ''}`
+                          )
+                      : undefined
+                  }
+                  markDoneLabel="已签收"
+                  onMarkDone={() => onMarkCollected(shp.smsEventId || shp.id, shp.pickupCode || shp.trackingNo)}
+                />
               </div>
             </SwipeToDeleteRow>
           );
         })}
       </div>
 
+      {items.length > 4 && (
+        <div className="pt-2 mt-0.5 border-t border-[var(--border)] flex justify-center">
+          <button
+            type="button"
+            className="text-[var(--text-meta)] text-[var(--accent)] bg-transparent border-0 p-0 font-medium"
+            onClick={() => {
+              setOpenRowKey(null);
+              setExpanded((v) => !v);
+            }}
+          >
+            {expanded ? '收起' : `展开全部（共 ${items.length} 条）`}
+          </button>
+        </div>
+      )}
+
       {hasRows && (
-        <div className="pt-2 mt-0.5 border-t border-[var(--border)] flex items-center justify-center">
+        <div className={`pt-2 ${items.length > 4 ? '' : 'mt-0.5 border-t border-[var(--border)]'} flex items-center justify-center`}>
           <span className="text-[11.5px] text-[var(--text-faint)]">
-            左滑条目删去（已取 / 已收）
+            点击条目查看详情 · 左滑删去（已取 / 已收）
           </span>
         </div>
       )}
@@ -764,15 +1246,20 @@ export const BUILTIN_PLUGIN_RENDERERS: Record<string, CcaPluginDefinition> = {
         }
       }
 
+      pending.sort((a, b) => b.ev.timestamp - a.ev.timestamp);
+      activeShipments.sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+
       return (
         <PickupCard
           items={pending}
           shipments={activeShipments}
+          allEvents={ctx.events}
           onMarkCollected={ctx.onMarkPickupCollected}
           onOpenInbox={() => ctx.onJumpTab('feed', 'inbox')}
           onRefreshInbox={ctx.onRefreshInbox}
           onRefreshShipments={ctx.onRefreshShipments}
           onAddShipment={ctx.onAddShipment}
+          onSendPrompt={ctx.onSendPrompt}
           onToast={ctx.onToast}
         />
       );

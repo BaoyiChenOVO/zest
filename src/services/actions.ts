@@ -1,8 +1,16 @@
 import { ccaBridge } from '../bridge/ccaBridge';
 import { resolveAdvancedPhoneLlm, resolveNormalVisionLlm } from '../data/providers';
-import { forgetMemoryFact, loadMemoryStore, saveMemoryStore, upsertMemoryFact } from './memoryEngine';
+import { addLedgerEntry } from './ledger';
+import {
+  deleteMemoryFactFromNative,
+  forgetMemoryFact,
+  loadMemoryStore,
+  saveMemoryStore,
+  syncMemoryFactToNative,
+  upsertMemoryFact,
+} from './memoryEngine';
 import type { CapturedEvent, CcaAction, CcaSettings } from '../types/cca';
-import { addShipment, completePlanByTitle, createPlan, createReminder, deleteRemotePlugin, saveBriefingConfig, saveProactiveConfig, upsertLocalPluginSync } from './hub';
+import { addShipment, completePlanByTitle, createPlan, createReminder, deleteRemotePlugin, sanitizePluginPermissions, saveBriefingConfig, saveProactiveConfig, upsertLocalPluginSync } from './hub';
 
 export function isWeChatEvent(
   ev?: Pick<CapturedEvent, 'app' | 'packageName' | 'noLlm'> | null
@@ -243,6 +251,14 @@ export function describeCcaAction(action: CcaAction): {
         title: `生成小工具 · ${action.name}`,
         detail: action.description || '点击保存到「更多 → 微插件」',
         buttonLabel: '保存插件',
+      };
+    }
+    case 'ledger_add': {
+      const sign = action.direction === 'income' ? '+' : '-';
+      return {
+        title: `记一笔 · ${action.merchant || action.category || '账单'}`,
+        detail: `${sign}¥${Number(action.amount || 0).toFixed(2)} · ${action.category || '自动分类'}${action.note ? ` · ${action.note}` : ''}`,
+        buttonLabel: '记账',
       };
     }
     case 'plugin_delete': {
@@ -623,7 +639,7 @@ export async function executeCcaAction(
     }
     case 'memory_save': {
       const cur = loadMemoryStore();
-      const { store, updated } = upsertMemoryFact(cur, {
+      const { store, fact, updated } = upsertMemoryFact(cur, {
         content: action.content,
         category: action.category,
         key: action.key,
@@ -631,29 +647,60 @@ export async function executeCcaAction(
         source: 'chat',
       });
       saveMemoryStore(store);
+      syncMemoryFactToNative(fact);
       return updated ? `已更新记忆：${action.content}` : `Zest 记住啦：${action.content}`;
     }
     case 'memory_forget': {
       const cur = loadMemoryStore();
       const { store, removedCount } = forgetMemoryFact(cur, action.query, action.id);
       saveMemoryStore(store);
+      deleteMemoryFactFromNative(action.query, action.id);
       return removedCount > 0 ? `已移除 ${removedCount} 条相关记忆` : '未找到匹配的记忆条';
     }
     case 'plugin_save': {
+      const rawHtml = typeof action.html === 'string' ? action.html.trim() : '';
+      if (!rawHtml) {
+        throw new Error('插件 HTML 内容为空，无法保存');
+      }
       const id = String(action.id || '').toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || `tool-${Date.now()}`;
       upsertLocalPluginSync({
         id,
         name: action.name || id,
         description: action.description || 'Zest 为你生成的本地微工具',
-        version: '1.0.0',
+        version: action.version || '1.0.0',
         placement: action.placement || 'page',
-        permissions: Array.isArray(action.permissions) && action.permissions.length > 0 ? action.permissions : ['notify'],
+        permissions: sanitizePluginPermissions(action.permissions),
         icon: action.icon || '🍊',
-        author: 'Zest ',
+        author: 'Zest',
         updatedAt: Date.now(),
-        html: action.html || '<div>空插件</div>',
+        html: rawHtml,
       });
-      return `已生成本地小工具「${action.name || id}」，去左上角菜单即可打开`;
+      return `已保存本地插件「${action.name || id}」，打开左上角菜单 → 更多即可使用`;
+    }
+    case 'ledger_add': {
+      let occurredAt = Date.now();
+      if (typeof action.occurredAt === 'number' && Number.isFinite(action.occurredAt)) {
+        occurredAt = action.occurredAt;
+      } else if (typeof action.occurredAt === 'string' && action.occurredAt.trim()) {
+        const parsed = Date.parse(action.occurredAt);
+        if (Number.isFinite(parsed)) occurredAt = parsed;
+      }
+      const res = await addLedgerEntry(
+        {
+          direction: action.direction === 'income' ? 'income' : 'expense',
+          amount: Number(action.amount) || 0,
+          merchant: action.merchant,
+          category: action.category,
+          account: action.account,
+          note: action.note,
+          source: 'chat',
+          occurredAt,
+        },
+        false
+      );
+      if (!res.ok || !res.entry) return '记账失败：金额需大于 0';
+      const sign = res.entry.direction === 'income' ? '+' : '-';
+      return `已记一笔：${res.entry.merchant}（${res.entry.category}）${sign}¥${res.entry.amount.toFixed(2)}`;
     }
     case 'plugin_delete': {
       await deleteRemotePlugin({ hubUrl: '', token: '' }, action.id);

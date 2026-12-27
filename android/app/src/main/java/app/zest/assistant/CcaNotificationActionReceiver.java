@@ -14,11 +14,25 @@ import org.json.JSONObject;
 public class CcaNotificationActionReceiver extends BroadcastReceiver {
     public static final String ACTION_DONE = "app.zest.assistant.ACTION_NOTIFY_DONE";
     public static final String ACTION_SNOOZE = "app.zest.assistant.ACTION_NOTIFY_SNOOZE";
+    public static final String ACTION_LEDGER_UNDO = "app.zest.assistant.ACTION_LEDGER_UNDO";
 
     @Override
     public void onReceive(Context context, Intent intent) {
         String action = intent.getAction();
         int id = intent.getIntExtra(CcaNotificationReceiver.EXTRA_ID, 0);
+
+        if (ACTION_LEDGER_UNDO.equals(action)) {
+            NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null && id != 0) nm.cancel(id);
+            String entryId = intent.getStringExtra(CcaNotificationReceiver.EXTRA_LEDGER_ENTRY_ID);
+            if (entryId != null && !entryId.trim().isEmpty()) {
+                ZestSqliteStore.getInstance(context).deleteLedgerEntry(entryId.trim());
+                CcaEventStore.addLedgerUndoId(context, entryId.trim());
+                CcaBridgePlugin.emitLedgerChanged("undo", entryId.trim());
+            }
+            return;
+        }
+
         String title = intent.getStringExtra(CcaNotificationReceiver.EXTRA_TITLE);
         if (title == null) title = "Zest 提醒";
 

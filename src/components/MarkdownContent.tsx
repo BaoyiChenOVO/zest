@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
+import { ccaBridge, isNativeAndroid } from '../bridge/ccaBridge';
 
 interface MarkdownContentProps {
   content: string;
@@ -504,6 +505,14 @@ function renderLinesWithBreaks(lines: string[], keyPrefix: string): React.ReactN
 }
 
 export async function copyToClipboard(text: string): Promise<boolean> {
+  if (isNativeAndroid && ccaBridge.copyToClipboard) {
+    try {
+      const res = await ccaBridge.copyToClipboard({ text });
+      if (res?.ok) return true;
+    } catch {
+      // Fallback below
+    }
+  }
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);

@@ -146,11 +146,13 @@ public class CcaNotificationListenerService extends NotificationListenerService 
         }
 
         // Third-party apps (including WeChat mini-program service notifications):
-        // strictly filter OTP and only keep notifications containing food/parcel/locker pickup codes.
+        // strictly filter OTP and only keep pickup/food codes OR whitelisted payment notifications (always local-only).
         if (CcaHubPoller.isFilterOtpEnabled(ctx) && CcaHubPoller.isOtpMessage(title + " " + body)) {
             return null;
         }
-        if (!CcaHubPoller.matchesPickupOrFoodCode(title, body)) {
+        boolean isPickupOrFood = CcaHubPoller.matchesPickupOrFoodCode(title, body);
+        boolean isPayment = CcaHubPoller.matchesPaymentNotification(pkg, title, body);
+        if (!isPickupOrFood && !isPayment) {
             return null;
         }
 
@@ -166,6 +168,10 @@ public class CcaNotificationListenerService extends NotificationListenerService 
             event.put("title", senderLabel);
             event.put("body", body);
             event.put("timestamp", postTime);
+            if (isPayment) {
+                event.put("isPayment", true);
+                event.put("noLlm", true);
+            }
             if (CcaMessageReader.isWeChatPackage(pkg)) {
                 event.put("noLlm", true);
             }

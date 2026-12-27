@@ -3,9 +3,20 @@ import type { CapturedEvent, CcaSettings } from '../types/cca';
 import { isWeChatEvent } from './actions';
 import { extractFoodPickupFromText, extractTrackingNumbers, extractTravelFromText } from './connectors/express';
 import { addShipment, createReminder, fetchReminders, fetchShipments, markPickupCollectedHub } from './hub';
+import { addLedgerEntry, parsePaymentEvent } from './ledger';
 
 const ANALYZED_KEY = 'zest.sms.analyzed.v1';
+const AUTO_LEDGER_KEY = 'zest.ledger.auto.v1';
+const AUTO_LEDGER_NOTIFY_KEY = 'zest.ledger.notify.v1';
 const OTP_RE = /验证码|动态密码|动态码|校验码|verification code|OTP/i;
+
+function isAutoLedgerOn(): boolean {
+  try { return localStorage.getItem(AUTO_LEDGER_KEY) !== 'false'; } catch { return true; }
+}
+
+function isAutoLedgerNotifyOn(): boolean {
+  try { return localStorage.getItem(AUTO_LEDGER_NOTIFY_KEY) !== 'false'; } catch { return true; }
+}
 
 function loadAnalyzedIds(): Set<string> {
   try {
@@ -70,19 +81,62 @@ export async function analyzePhoneEventFast(
   event: CapturedEvent,
   settings: CcaSettings,
   opts: { backfill?: boolean } = {}
-): Promise<{ handled: boolean; kind?: string; changedReminders?: boolean; changedShipments?: boolean }> {
-  if (!event || !event.id || isWeChatEvent(event)) return { handled: false };
+): Promise<{ handled: boolean; kind?: string; changedReminders?: boolean; changedShipments?: boolean; changedLedger?: boolean }> {
+  if (!event || !event.id) return { handled: false };
   const text = `${event.title || ''} ${event.body || ''}`.trim();
   if (!text || OTP_RE.test(text)) return { handled: false };
 
   const seen = loadAnalyzedIds();
   if (seen.has(event.id)) return { handled: false };
-  seen.add(event.id);
-  saveAnalyzedIds(seen);
 
   const now = Date.now();
   const evTs = Number(event.timestamp || now);
   const isRecent = !opts.backfill && now - evTs < 12 * 3600_000;
+
+  // -1. Strictly local-only auto-ledger parsing (handles WeChat Pay / Alipay / Bank notifications & SMS; NEVER sent to any LLM)
+  if (isAutoLedgerOn() && (event.isPayment || event.source === 'sms')) {
+    const parsedPay = parsePaymentEvent(event.body || '', {
+      app: event.app,
+      title: event.title,
+      packageName: event.packageName,
+      source: event.source,
+      timestamp: evTs,
+    });
+    if (parsedPay) {
+      seen.add(event.id);
+      saveAnalyzedIds(seen);
+      const ledRes = await addLedgerEntry(
+        {
+          direction: parsedPay.direction,
+          amount: parsedPay.amount,
+          merchant: parsedPay.merchant,
+          category: parsedPay.category,
+          account: parsedPay.account,
+          note: parsedPay.note,
+          source: event.source,
+          occurredAt: parsedPay.occurredAt,
+          rawHash: parsedPay.rawHash,
+        },
+        true
+      );
+      if (ledRes.ok && !ledRes.deduplicated && ledRes.entry && isRecent && isNativeAndroid && isAutoLedgerNotifyOn()) {
+        const sign = ledRes.entry.direction === 'income' ? '+' : '-';
+        ccaBridge.showLedgerNotification?.({
+          entryId: ledRes.entry.id,
+          title: `已记一笔 · ${ledRes.entry.category} ${sign}¥${ledRes.entry.amount.toFixed(2)}`,
+          body: `${ledRes.entry.merchant}${ledRes.entry.account ? ` · ${ledRes.entry.account}` : ''}（点进改分类）`,
+        }).catch(() => {});
+      }
+      return { handled: true, kind: 'ledger', changedLedger: Boolean(ledRes.ok && !ledRes.deduplicated) };
+    }
+  }
+
+  // Hard privacy gate: non-payment WeChat messages are never analyzed here or sent to any LLM
+  if (isWeChatEvent(event) || event.isPayment) return { handled: false };
+
+  seen.add(event.id);
+  saveAnalyzedIds(seen);
+
   let changedReminders = false;
   let changedShipments = false;
 
@@ -110,7 +164,8 @@ export async function analyzePhoneEventFast(
         carrierCode: hit.carrierCode,
         carrierName: hit.carrierName,
         source: event.source || 'sms',
-        note: text.slice(0, 120),
+        smsEventId: event.id,
+        note: text.slice(0, 300),
         status: 'in_transit',
         kind: 'shipment',
       });

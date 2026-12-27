@@ -2,8 +2,10 @@ import { ccaBridge, isNativeAndroid } from '../bridge/ccaBridge';
 import { ZEST_VOICE_SKILL_PROMPT } from '../data/personaSkill';
 import { normalizeChatCompletionsUrl, resolveActiveChatLlm } from '../data/providers';
 import { isWeChatEvent } from './actions';
+import { executeBuiltinTool, isBuiltinTool, type BuiltinToolExecContext } from './builtinTools';
 import { buildMemoryPromptSection, loadMemoryStore } from './memoryEngine';
 import { callMcpTool } from './mcpClient';
+import { formatReplyQuotePrompt } from './messageActions';
 import type {
   AmapAutoResult,
   CalendarEventItem,
@@ -42,6 +44,7 @@ export interface LivePhoneContext {
   connectorSections?: ConnectorContextSection[];
   activeMcpServices?: Array<{ id: string; name: string; category: string; access: string }>;
   mcpTools?: McpToolDefinition[];
+  builtinToolCtx?: BuiltinToolExecContext;
   memoryStore?: LocalMemoryStore;
 }
 
@@ -92,6 +95,7 @@ function buildSystemPrompt(settings: CcaSettings, liveContext?: LivePhoneContext
     '- 一键打车/AI代叫车: {"type":"ride_hail","provider":"didi","destination":"虹桥火车站","rideType":"快车","label":"打车 · 虹桥火车站","detail":"呼叫前交由你确认"}',
     '- 通用真机代操作（购票/买药/订酒店/购物）: {"type":"phone_task","goal":"搜索布洛芬并选最近药店加入购物车","appName":"美团","platform":"meituan","label":"AI 代操作 · 买布洛芬"}',
     '- 网易云控歌: {"type":"media_control","action":"open_netease","query":"晴天","label":"打开网易云搜索"}（action: play/pause/toggle/next/previous/open_netease）',
+    '- 本地记账（当用户说花了多少钱、收到工资或发了小票/支付截图让记账时）: {"type":"ledger_add","direction":"expense","amount":19.9,"merchant":"瑞幸咖啡","category":"餐饮","note":"生椰拿铁"}（category 可选：餐饮/交通出行/购物/日用百货/娱乐休闲/住房水电/医疗健康/学习办公/人情转账/其他）',
     '',
     '【本地长期记忆（零打扰静默记录）】',
     settings.memoryAutoSave
@@ -99,11 +103,15 @@ function buildSystemPrompt(settings: CcaSettings, liveContext?: LivePhoneContext
       : '- 自动记忆当前已关闭，除非用户明确说「记住…」，否则不要输出 `memory_save`。',
     '',
     '【本地 AI 沙箱微应用（`window.cca`）】',
-    '- 当用户希望你「做一个小工具/打卡器/记账卡/计算器/微插件」时，直接输出完整可运行的单文件 HTML 微应用（运行在严格 CSP `iframe` 沙箱，禁外网请求，可使用 `window.cca.storage.get/set` 持久化、`window.cca.ui.toast` 提示、`window.cca.notify` 提醒，并继承 `--bg`/`--surface`/`--text`/`--accent` CSS 变量）：',
+    '- 创建、查看、修改或删除本地插件时，**优先直接调用内置工具 `zest_plugin_save` / `zest_plugin_list` / `zest_plugin_delete`**。',
+    '- 回答「那个插件是什么情况 / 修改已有插件 / 插件有没有保存成功」之前，**必须先调用 `zest_plugin_list`** 查看真实本地插件列表，严禁在没查证或没调用保存工具的情况下口头声称已修改或已创建。',
+    '- `window.cca.storage.get/set` 与 `window.cca.ui.toast` 无需声明权限；默认 `permissions` 请传 `["notify"]`（仅在用户明确需要短信/日历/闹钟等能力时才添加对应权限）。',
+    '- 若当前模型不支持函数调用，才退回到在回复末尾附带 `cca-action` 代码块：',
     '  `{"type":"plugin_save","id":"english-slug","name":"插件名","description":"简介","icon":"🍊","placement":"page","permissions":["notify"],"html":"<style>...</style><div>...</div><script>...</script>"}`',
-    '- 删除插件: `{"type":"plugin_delete","id":"english-slug"}`',
+    '- 删除插件兜底: `{"type":"plugin_delete","id":"english-slug"}`',
     '',
-    '【直连生活 MCP】',
+    '【内置工具 & 直连生活 MCP】',
+    '- 你拥有内置工具：`zest_web_search`（实时联网搜索）、`zest_read_webpage`（读取网页链接正文）、`zest_ledger_query`（查询手机本地账本与消费统计）、`zest_plugin_list` / `zest_plugin_save` / `zest_plugin_delete`（查看、创建/更新、删除本地插件）。遇到时效性问题先搜，用户发来链接先读，问花销统计先查账本，做插件或查插件直接调插件工具。',
     '- 若用户请求打车、点瑞幸/麦当劳、查航班/机酒/快递且已绑定对应直连工具，直接调用 MCP 工具获取真实数据。任何正式下单、叫车或取消操作前，必须先等用户确认。',
     '- 只有确实需要触发动作/记记忆/建插件时才输出 `cca-action`；不要编造不存在的短信、天气或日历记录。',
   ].join('\n');
@@ -180,26 +188,130 @@ export function stripIncompleteActionFence(text: string): string {
   return idx >= 0 ? text.slice(0, idx).trimEnd() : text;
 }
 
+function repairLlmJson(raw: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        out += ch;
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        out += ch;
+        inString = false;
+        continue;
+      }
+      if (ch === '\n') {
+        out += '\\n';
+        continue;
+      }
+      if (ch === '\r') {
+        out += '\\r';
+        continue;
+      }
+      if (ch === '\t') {
+        out += '\\t';
+        continue;
+      }
+      out += ch;
+    } else {
+      if (ch === '"') inString = true;
+      out += ch;
+    }
+  }
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
+function unescapeJsonStringFragment(s: string): string {
+  return s
+    .replace(/\\"/g, '"')
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\r')
+    .replace(/\\t/g, '\t')
+    .replace(/\\\\/g, '\\');
+}
+
+function fallbackExtractPluginSave(raw: string): CcaAction | null {
+  if (!/"type"\s*:\s*"plugin_save"/.test(raw)) return null;
+  const pickStr = (key: string): string | undefined => {
+    const m = raw.match(new RegExp(`"${key}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`));
+    return m ? unescapeJsonStringFragment(m[1]) : undefined;
+  };
+  const id = pickStr('id');
+  const name = pickStr('name');
+  const htmlMatch = raw.match(/"html"\s*:\s*"([\s\S]*?)"\s*(?:,\s*"[a-zA-Z_]+"\s*:|\}\s*$)/);
+  const html = htmlMatch ? unescapeJsonStringFragment(htmlMatch[1]) : '';
+  if (!id && !name) return null;
+  if (!html.trim()) return null;
+  const permMatch = raw.match(/"permissions"\s*:\s*\[([^\]]*)\]/);
+  const permissions = permMatch
+    ? permMatch[1]
+        .split(',')
+        .map((x) => x.trim().replace(/^["']|["']$/g, ''))
+        .filter(Boolean)
+    : undefined;
+  const placementRaw = pickStr('placement');
+  return {
+    type: 'plugin_save',
+    id: id || `tool-${Date.now()}`,
+    name: name || id || '微插件',
+    description: pickStr('description'),
+    version: pickStr('version'),
+    icon: pickStr('icon'),
+    placement: placementRaw === 'card' ? 'card' : 'page',
+    ...(permissions && permissions.length > 0 ? { permissions: permissions as CcaAction extends { permissions?: infer P } ? P : never } : {}),
+    html,
+  } as CcaAction;
+}
+
+export function tryParseActionJson(raw: string): CcaAction[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  const collect = (parsed: unknown): CcaAction[] => {
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    return list.filter(
+      (item): item is CcaAction =>
+        Boolean(item && typeof item === 'object' && typeof (item as { type?: unknown }).type === 'string')
+    );
+  };
+  try {
+    return collect(JSON.parse(trimmed));
+  } catch {
+    // Retry with newline/trailing-comma repair
+  }
+  try {
+    return collect(JSON.parse(repairLlmJson(trimmed)));
+  } catch {
+    // Fallback extractor for plugin_save with unescaped quotes in HTML
+  }
+  const recovered = fallbackExtractPluginSave(trimmed);
+  return recovered ? [recovered] : [];
+}
+
 export function parseCcaActions(content: string): { cleanText: string; actions: CcaAction[] } {
   const actions: CcaAction[] = [];
-  const regex = /```cca-action\s*([\s\S]*?)```/gi;
-  const cleanText = content
-    .replace(regex, (_, raw: string) => {
-      try {
-        const parsed = JSON.parse(raw.trim());
-        const list = Array.isArray(parsed) ? parsed : [parsed];
-        for (const item of list) {
-          if (item && typeof item === 'object' && typeof item.type === 'string') {
-            actions.push(item as CcaAction);
-          }
-        }
-      } catch {
-        // Ignore partial JSON while streaming
-      }
+  const closedRegex = /```cca-action\s*([\s\S]*?)```/gi;
+  let cleanText = content.replace(closedRegex, (_, raw: string) => {
+    actions.push(...tryParseActionJson(raw));
+    return '';
+  });
+  const unclosedRegex = /```cca-action\s*([\s\S]*)$/i;
+  if (unclosedRegex.test(cleanText)) {
+    cleanText = cleanText.replace(unclosedRegex, (_, raw: string) => {
+      actions.push(...tryParseActionJson(raw));
       return '';
-    })
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+    });
+  }
+  cleanText = cleanText.replace(/\n{3,}/g, '\n\n').trim();
   return { cleanText, actions };
 }
 
@@ -281,7 +393,27 @@ function buildConversationMessages(
   for (let i = 0; i < recent.length; i++) {
     const m = recent[i];
     const isLastUser = m.role === 'user' && i === recent.length - 1;
-    const text = isLastUser && dynamicCtx ? `${dynamicCtx}\n\n【用户说】\n${m.content}` : m.content;
+    const quotePrefix =
+      m.role === 'user' && m.replyTo?.excerpt
+        ? formatReplyQuotePrompt(m.replyTo)
+        : '';
+    const baseContent = quotePrefix ? `${quotePrefix}${m.content}` : m.content;
+    let text = isLastUser && dynamicCtx ? `${dynamicCtx}\n\n【用户说】\n${baseContent}` : baseContent;
+
+    // Inject extracted text from PDF/file attachments or OCR text from images (especially for text-only models)
+    const attsWithText = m.role === 'user'
+      ? (m.attachments || []).filter((a) => a.extractedText && a.extractedText.trim())
+      : [];
+    if (attsWithText.length > 0) {
+      const attBlock = attsWithText
+        .map((a) => {
+          const kindLabel = a.kind === 'image' ? '图片文字识别' : a.mimeType === 'application/pdf' ? `PDF 文档${a.pageCount ? `（共 ${a.pageCount} 页）` : ''}` : '文件内容';
+          return `【附件 · ${a.name} · ${kindLabel}】\n${a.extractedText!.slice(0, 12000)}`;
+        })
+        .join('\n\n');
+      text = text ? `${text}\n\n${attBlock}` : attBlock;
+    }
+
     const imgAtts = supportsVision && m.role === 'user'
       ? (m.attachments || []).filter((a) => a.kind === 'image' && (a.dataUrl || a.previewUrl))
       : [];
@@ -610,7 +742,9 @@ export function streamOpenClawChat(
           continue;
         }
 
-        const toolRes = await callMcpTool(def, args);
+        const toolRes = isBuiltinTool(def)
+          ? await executeBuiltinTool(def, args, liveContext?.builtinToolCtx || { connectors: [] })
+          : await callMcpTool(def, args);
         callbacks.onStep?.({
           id: stepId,
           kind: 'tool',

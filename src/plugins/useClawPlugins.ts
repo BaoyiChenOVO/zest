@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { STORAGE_KEYS } from '../data/defaults';
-import { deleteRemotePlugin, fetchPlugins } from '../services/hub';
+import { deleteRemotePlugin, fetchPlugins, LOCAL_PLUGINS_CHANGED_EVENT } from '../services/hub';
 import type {
   InstalledPlugin,
   CCAPermission,
@@ -46,6 +46,8 @@ export function useClawPlugins(
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const installedRef = useRef(installed);
+  installedRef.current = installed;
   const dismissedRef = useRef(dismissed);
   dismissedRef.current = dismissed;
   const toastRef = useRef(onToast);
@@ -64,69 +66,113 @@ export function useClawPlugins(
     if (inFlightRef.current) return;
     inFlightRef.current = true;
     if (manual) setSyncing(true);
+    const startedAt = Date.now();
     try {
       const curSettings = settingsRef.current;
       const { plugins: remoteList, errors } = await fetchPlugins(curSettings);
-      const curDismissed = dismissedRef.current;
       const remoteIds = new Set(remoteList.map((p) => p.id));
 
+      // Always read fresh dismissed map so clears from hub.ts take effect immediately
+      const freshDismissed = loadJson<Record<string, string>>(STORAGE_KEYS.dismissedPlugins, {});
+      let dismissedChanged = false;
+      const nextDismissed: Record<string, string> = {};
+      for (const [k, v] of Object.entries(freshDismissed)) {
+        if (remoteIds.has(k)) {
+          nextDismissed[k] = v;
+        } else {
+          dismissedChanged = true;
+        }
+      }
+      if (dismissedChanged || JSON.stringify(nextDismissed) !== JSON.stringify(dismissedRef.current)) {
+        dismissedRef.current = nextDismissed;
+        setDismissed(nextDismissed);
+      }
+
+      const prev = installedRef.current;
+      const prevMap = new Map(prev.map((p) => [p.id, p]));
+      const next: InstalledPlugin[] = [];
       const toasts: string[] = [];
 
-      setInstalled((prev) => {
-        const prevMap = new Map(prev.map((p) => [p.id, p]));
-        const next: InstalledPlugin[] = [];
-
-        for (const remote of remoteList) {
-          if (curDismissed[remote.id] === remote.version) {
-            continue;
-          }
-          const existing = prevMap.get(remote.id);
-          if (!existing) {
-            const autoApprove =
-              curSettings.autoInstallPlugins && isLowRiskOnly(remote.permissions);
+      for (const remote of remoteList) {
+        if (nextDismissed[remote.id] === remote.version) {
+          continue;
+        }
+        const existing = prevMap.get(remote.id);
+        if (!existing) {
+          const autoApprove =
+            curSettings.autoInstallPlugins && isLowRiskOnly(remote.permissions);
+          next.push({
+            ...remote,
+            status: autoApprove ? 'active' : 'pending',
+            approvedPermissions: autoApprove ? [...remote.permissions] : [],
+            installedAt: Date.now(),
+          });
+          toasts.push(
+            autoApprove
+              ? `Zest 新增了插件「${remote.name}」`
+              : `Zest 新增了插件「${remote.name}」，需要你批准权限`
+          );
+        } else if (
+          existing.version !== remote.version ||
+          existing.updatedAt !== remote.updatedAt ||
+          existing.html !== remote.html ||
+          existing.name !== remote.name ||
+          existing.description !== remote.description ||
+          existing.icon !== remote.icon ||
+          existing.placement !== remote.placement ||
+          JSON.stringify(existing.permissions) !== JSON.stringify(remote.permissions)
+        ) {
+          const alreadyApproved = isSubset(
+            remote.permissions,
+            existing.approvedPermissions
+          );
+          const autoApproveUpdate =
+            curSettings.autoInstallPlugins && isLowRiskOnly(remote.permissions);
+          if (alreadyApproved || autoApproveUpdate) {
             next.push({
               ...remote,
-              status: autoApprove ? 'active' : 'pending',
-              approvedPermissions: autoApprove ? [...remote.permissions] : [],
-              installedAt: Date.now(),
-            });
-            toasts.push(
-              autoApprove
-                ? `Zest 新增了插件「${remote.name}」`
-                : `Zest 新增了插件「${remote.name}」，需要你批准权限`
-            );
-          } else if (
-            existing.version !== remote.version ||
-            existing.updatedAt !== remote.updatedAt
-          ) {
-            const needsReapproval = !isSubset(
-              remote.permissions,
-              existing.approvedPermissions
-            );
-            next.push({
-              ...remote,
-              status: needsReapproval ? 'pending' : existing.status,
-              approvedPermissions: needsReapproval
-                ? existing.approvedPermissions.filter((p) =>
-                    remote.permissions.includes(p)
-                  )
-                : existing.approvedPermissions,
+              status: existing.status === 'disabled' ? 'disabled' : 'active',
+              approvedPermissions: alreadyApproved
+                ? [...existing.approvedPermissions]
+                : [...remote.permissions],
               installedAt: existing.installedAt,
             });
-            if (needsReapproval) {
-              toasts.push(`插件「${remote.name}」请求了新权限，待你批准`);
-            }
           } else {
-            next.push(existing);
+            next.push({
+              ...remote,
+              status: 'pending',
+              approvedPermissions: existing.approvedPermissions.filter((p) =>
+                remote.permissions.includes(p)
+              ),
+              installedAt: existing.installedAt,
+            });
+            toasts.push(`插件「${remote.name}」请求了新权限，待你批准`);
           }
+        } else {
+          next.push(existing);
         }
+      }
 
-        // Removed on hub -> drop locally
-        return next.filter((p) => remoteIds.has(p.id));
-      });
+      const finalNext = next.filter((p) => remoteIds.has(p.id));
+      installedRef.current = finalNext;
+      setInstalled(finalNext);
+
+      if (manual) {
+        const elapsed = Date.now() - startedAt;
+        if (elapsed < 350) {
+          await new Promise((r) => window.setTimeout(r, 350 - elapsed));
+        }
+      }
 
       for (const msg of toasts) {
         toastRef.current(msg);
+      }
+      if (manual && toasts.length === 0) {
+        toastRef.current(
+          remoteList.length > 0
+            ? `已刷新，共 ${remoteList.length} 个本地插件`
+            : '已刷新，暂无本地插件'
+        );
       }
 
       setHubStatus({
@@ -141,6 +187,9 @@ export function useClawPlugins(
         ok: false,
         message: err instanceof Error ? err.message : '读取本地插件失败',
       });
+      if (manual) {
+        toastRef.current(err instanceof Error ? err.message : '刷新插件失败');
+      }
     } finally {
       inFlightRef.current = false;
       if (manual) setSyncing(false);
@@ -157,10 +206,25 @@ export function useClawPlugins(
     const onVis = () => {
       if (document.visibilityState === 'visible') sync(false);
     };
+    const onLocalChange = () => {
+      void sync(false);
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (
+        e.key === 'xcc.local.plugins' ||
+        e.key === STORAGE_KEYS.dismissedPlugins
+      ) {
+        void sync(false);
+      }
+    };
     document.addEventListener('visibilitychange', onVis);
+    window.addEventListener(LOCAL_PLUGINS_CHANGED_EVENT, onLocalChange);
+    window.addEventListener('storage', onStorage);
     return () => {
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener(LOCAL_PLUGINS_CHANGED_EVENT, onLocalChange);
+      window.removeEventListener('storage', onStorage);
     };
   }, [sync]);
 

@@ -3,6 +3,7 @@ import {
   ArrowUp,
   Bell,
   Calendar,
+  Camera,
   Car,
   Check,
   Clock,
@@ -16,17 +17,21 @@ import {
   Image as ImageIcon,
   MessageSquareText,
   Moon,
+  MoreHorizontal,
   Music,
   Navigation,
   Package,
   Paperclip,
+  Pencil,
   Plane,
   Play,
   Plus,
+  RotateCcw,
   ShoppingBag,
   Square,
   SquarePen,
   Target,
+  Undo2,
   Utensils,
   Wallet,
   X,
@@ -35,6 +40,7 @@ import {
 import type {
   ChatAttachment,
   ChatMessage,
+  ChatReplyQuote,
   CompanionMood,
   CcaAction,
   CcaSettings,
@@ -42,18 +48,30 @@ import type {
   PhoneOrderPlatform,
   ThemeMode,
 } from '../types/cca';
+import { ccaBridge, isNativeAndroid } from '../bridge/ccaBridge';
 import { describeCcaAction, executeCcaAction } from '../services/actions';
+import { buildFollowUpExcerpt, hasPrecedingUserMessage } from '../services/messageActions';
 import { stripIncompleteActionFence } from '../services/openclaw';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { useSmoothStream } from '../hooks/useSmoothStream';
 import { CompanionOrb } from './CompanionOrb';
 import { MarkdownContent, copyToClipboard } from './MarkdownContent';
+import {
+  MessageActionMenu,
+  MessageSelectTextSheet,
+  triggerHaptic,
+  type MessageMenuTarget,
+} from './MessageActionMenu';
 import { ThinkingBlock } from './ThinkingBlock';
 
 export interface SendMessageOptions {
   attachments?: ChatAttachment[];
   interject?: boolean;
+  confirmedInterject?: boolean;
   sideChatId?: string | null;
+  onConfirmInterject?: () => void;
+  replyTo?: ChatReplyQuote;
+  baseMessagesOverride?: ChatMessage[];
 }
 
 export const MAX_ATTACHMENTS = 4;
@@ -128,13 +146,30 @@ async function prepareFileAttachment(file: File): Promise<ChatAttachment> {
     return prepareImageAttachment(file);
   }
   const dataUrl = await readFileAsDataUrl(file);
+  const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
+  let extractedText: string | undefined;
+  let pageCount: number | undefined;
+  let ocrUsed: boolean | undefined;
+  if (isPdf && isNativeAndroid && ccaBridge.extractPdfText) {
+    try {
+      const pdfRes = await ccaBridge.extractPdfText({ dataUrl, maxPages: 25 });
+      if (pdfRes?.ok && pdfRes.text) {
+        extractedText = pdfRes.text;
+        pageCount = pdfRes.pageCount;
+        ocrUsed = Boolean(pdfRes.ocrPages && pdfRes.ocrPages > 0);
+      }
+    } catch {}
+  }
   return {
     id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     name: file.name || '未命名文件',
-    mimeType: file.type || 'application/octet-stream',
+    mimeType: file.type || (isPdf ? 'application/pdf' : 'application/octet-stream'),
     size: file.size,
     kind: 'file',
     dataUrl,
+    ...(extractedText ? { extractedText } : {}),
+    ...(pageCount ? { pageCount } : {}),
+    ...(ocrUsed ? { ocrUsed } : {}),
   };
 }
 
@@ -191,7 +226,29 @@ interface ChatMessageStreamProps {
   settings: CcaSettings;
   onPreviewImage: (url: string, alt?: string) => void;
   onMarkActionExecuted: (messageId: string, actionKey: string) => void;
+  onFollowUp?: (quote: ChatReplyQuote) => void;
+  onRecallMessage?: (messageId: string) => void;
+  onRegenerateMessage?: (assistantMessageId: string) => void;
+  onEditMessage?: (message: ChatMessage) => void;
+  onMenuOpenChange?: (open: boolean) => void;
+  closeMenuSignal?: number;
   onToast: (msg: string) => void;
+}
+
+interface MessageTouchHandlers {
+  onPointerDown: (e: React.PointerEvent<HTMLElement>) => void;
+  onPointerMove: (e: React.PointerEvent<HTMLElement>) => void;
+  onPointerUp: () => void;
+  onPointerCancel: () => void;
+  onContextMenu: (e: React.MouseEvent<HTMLElement>) => void;
+  onClickCapture: (e: React.MouseEvent<HTMLElement>) => void;
+}
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    Boolean(target.closest('button, a, input, textarea, [data-no-longpress]'))
+  );
 }
 
 interface AssistantMessageBubbleProps {
@@ -206,6 +263,15 @@ interface AssistantMessageBubbleProps {
   onMarkActionExecuted: (messageId: string, actionKey: string) => void;
   executingKey: string | null;
   onAction: (msgId: string, idx: number, action: CcaAction, openUi?: boolean) => void;
+  canRegenerate: boolean;
+  isPressing: boolean;
+  isMenuOpen: boolean;
+  touchHandlers: MessageTouchHandlers;
+  onOpenMenu: (rect: DOMRect, displayText: string) => void;
+  onFollowUp?: (quote: ChatReplyQuote) => void;
+  onRecallMessage?: (messageId: string) => void;
+  onRegenerateMessage?: (assistantMessageId: string) => void;
+  onToast: (msg: string) => void;
 }
 
 const PHONE_ORDER_PLATFORM_STORAGE_KEY = 'cca_phone_order_platform_v1';
@@ -471,12 +537,21 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
   happyActive,
   isListening,
   onPoke,
-  onMarkActionExecuted,
   executingKey,
   onAction,
+  canRegenerate,
+  isPressing,
+  isMenuOpen,
+  touchHandlers,
+  onOpenMenu,
+  onFollowUp,
+  onRecallMessage,
+  onRegenerateMessage,
+  onToast,
 }) => {
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const bubbleRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     return () => {
@@ -513,12 +588,42 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
   const handleCopyReply = async () => {
     const text = displayedContent.trim();
     if (!text) return;
+    triggerHaptic('light');
     const ok = await copyToClipboard(text);
-    if (!ok) return;
+    if (!ok) {
+      onToast('复制失败');
+      return;
+    }
     setCopied(true);
     if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     copyTimerRef.current = window.setTimeout(() => setCopied(false), 1600);
   };
+
+  const handleFollowUpClick = () => {
+    const excerpt = buildFollowUpExcerpt(displayedContent);
+    if (!excerpt || !onFollowUp) return;
+    triggerHaptic('light');
+    onFollowUp({
+      messageId: msg.id,
+      role: 'assistant',
+      excerpt,
+    });
+  };
+
+  const handleRegenerateClick = () => {
+    if (!onRegenerateMessage) return;
+    triggerHaptic('light');
+    onRegenerateMessage(msg.id);
+  };
+
+  const handleRecallClick = () => {
+    if (!onRecallMessage) return;
+    triggerHaptic('light');
+    onRecallMessage(msg.id);
+  };
+
+  const trimmedContent = displayedContent.trim();
+  const showInlineActions = !msg.streaming && !isRevealing;
 
   return (
     <div className="w-full min-w-0 flex items-start gap-2.5">
@@ -568,21 +673,34 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
           interrupted={msg.interrupted}
           statusHint={msg.statusHint}
         />
-        {msg.error ? (
-          <div className="whitespace-pre-wrap break-words leading-relaxed text-[var(--danger)]">
-            {displayedContent}
-          </div>
-        ) : displayedContent ? (
-          <MarkdownContent
-            content={displayedContent}
-            streaming={Boolean(msg.streaming || isRevealing)}
-          />
-        ) : msg.interrupted && !msg.streaming && !msg.thinking && !(msg.thinkingSteps?.length) ? (
-          <div className="text-[13px] text-[var(--text-faint)]">已停止生成</div>
-        ) : null}
-        {msg.interrupted && !msg.streaming && displayedContent ? (
-          <div className="text-[11.5px] text-[var(--text-faint)] mt-1">已打断</div>
-        ) : null}
+        <div
+          ref={bubbleRef}
+          className="cca-msg-touch-surface is-assistant"
+          data-pressing={isPressing ? 'true' : undefined}
+          data-menu-open={isMenuOpen ? 'true' : undefined}
+          onPointerDown={touchHandlers.onPointerDown}
+          onPointerMove={touchHandlers.onPointerMove}
+          onPointerUp={touchHandlers.onPointerUp}
+          onPointerCancel={touchHandlers.onPointerCancel}
+          onContextMenu={touchHandlers.onContextMenu}
+          onClickCapture={touchHandlers.onClickCapture}
+        >
+          {msg.error ? (
+            <div className="whitespace-pre-wrap break-words leading-relaxed text-[var(--danger)]">
+              {displayedContent}
+            </div>
+          ) : displayedContent ? (
+            <MarkdownContent
+              content={displayedContent}
+              streaming={Boolean(msg.streaming || isRevealing)}
+            />
+          ) : msg.interrupted && !msg.streaming && !msg.thinking && !(msg.thinkingSteps?.length) ? (
+            <div className="text-[13px] text-[var(--text-faint)]">已停止生成</div>
+          ) : null}
+          {msg.interrupted && !msg.streaming && displayedContent ? (
+            <div className="text-[11.5px] text-[var(--text-faint)] mt-1">已打断</div>
+          ) : null}
+        </div>
 
         {msg.actions && msg.actions.length > 0 && (
           <div className="flex flex-col gap-2 mt-3">
@@ -733,16 +851,67 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
           </div>
         )}
 
-        {!msg.streaming && !isRevealing && !msg.error && displayedContent.trim() && (
-          <div className="cca-msg-actions">
+        {showInlineActions && (
+          <div className="cca-msg-actions" data-no-longpress="true">
+            {trimmedContent && (
+              <button
+                type="button"
+                className="cca-msg-action-btn"
+                onClick={handleCopyReply}
+                aria-label={copied ? '已复制回复' : '复制回复'}
+              >
+                {copied ? <Check size={12.5} /> : <Copy size={12.5} />}
+                <span>{copied ? '已复制' : '复制'}</span>
+              </button>
+            )}
+            {trimmedContent && !msg.error && onFollowUp && (
+              <button
+                type="button"
+                className="cca-msg-action-btn"
+                onClick={handleFollowUpClick}
+                aria-label="追问这条回复"
+              >
+                <CornerDownRight size={12.5} />
+                <span>追问</span>
+              </button>
+            )}
+            {canRegenerate && onRegenerateMessage && (
+              <button
+                type="button"
+                className="cca-msg-action-btn"
+                onClick={handleRegenerateClick}
+                aria-label={msg.error || msg.interrupted ? '重试这条回复' : '重新回答'}
+              >
+                <RotateCcw size={12.5} />
+                <span>{msg.error || msg.interrupted ? '重试' : '重答'}</span>
+              </button>
+            )}
+            {onRecallMessage && (
+              <button
+                type="button"
+                className="cca-msg-action-btn is-danger"
+                onClick={handleRecallClick}
+                aria-label="撤回这条回复"
+              >
+                <Undo2 size={12.5} />
+                <span>撤回</span>
+              </button>
+            )}
             <button
               type="button"
               className="cca-msg-action-btn"
-              onClick={handleCopyReply}
-              aria-label={copied ? '已复制回复' : '复制回复'}
+              aria-haspopup="menu"
+              aria-expanded={isMenuOpen}
+              aria-label="更多消息操作"
+              onClick={(e) => {
+                triggerHaptic('light');
+                const rect =
+                  bubbleRef.current?.getBoundingClientRect() ??
+                  e.currentTarget.getBoundingClientRect();
+                onOpenMenu(rect, rawDisplayContent);
+              }}
             >
-              {copied ? <Check size={12.5} /> : <Copy size={12.5} />}
-              <span>{copied ? '已复制' : '复制'}</span>
+              <MoreHorizontal size={13.5} />
             </button>
           </div>
         )}
@@ -763,9 +932,142 @@ export const ChatMessageStream: React.FC<ChatMessageStreamProps> = ({
   settings,
   onPreviewImage,
   onMarkActionExecuted,
+  onFollowUp,
+  onRecallMessage,
+  onRegenerateMessage,
+  onEditMessage,
+  onMenuOpenChange,
+  closeMenuSignal,
   onToast,
 }) => {
   const [executingKey, setExecutingKey] = useState<string | null>(null);
+  const [menuTarget, setMenuTarget] = useState<MessageMenuTarget | null>(null);
+  const [selectTextTarget, setSelectTextTarget] = useState<{
+    text: string;
+    role: 'user' | 'assistant';
+  } | null>(null);
+  const [pressingMsgId, setPressingMsgId] = useState<string | null>(null);
+
+  const pressTimerRef = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressClickUntilRef = useRef(0);
+  const flashTimerRef = useRef<number | null>(null);
+
+  const clearLongPressTimers = () => {
+    if (pressTimerRef.current !== null) {
+      window.clearTimeout(pressTimerRef.current);
+      pressTimerRef.current = null;
+    }
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    pointerStartRef.current = null;
+    setPressingMsgId(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      clearLongPressTimers();
+      if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    onMenuOpenChange?.(Boolean(menuTarget || selectTextTarget));
+  }, [menuTarget, selectTextTarget, onMenuOpenChange]);
+
+  useEffect(() => {
+    if (!closeMenuSignal) return;
+    setMenuTarget(null);
+    setSelectTextTarget(null);
+  }, [closeMenuSignal]);
+
+  useEffect(() => {
+    if (!menuTarget) return;
+    const closeOnScroll = () => setMenuTarget(null);
+    window.addEventListener('scroll', closeOnScroll, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('scroll', closeOnScroll, { capture: true });
+    };
+  }, [menuTarget]);
+
+  const openMenuForMessage = (
+    msg: ChatMessage,
+    displayText: string,
+    rect: DOMRect,
+    canRegenerate: boolean
+  ) => {
+    setMenuTarget({
+      message: msg,
+      displayText,
+      rect,
+      canRegenerate,
+    });
+  };
+
+  const makeTouchHandlers = (
+    msg: ChatMessage,
+    displayText: string,
+    canRegenerate: boolean
+  ): MessageTouchHandlers => ({
+    onPointerDown: (e) => {
+      if (e.button === 2 || isInteractiveTarget(e.target)) return;
+      if (msg.streaming) return;
+      const el = e.currentTarget;
+      pointerStartRef.current = { x: e.clientX, y: e.clientY };
+      if (pressTimerRef.current !== null) window.clearTimeout(pressTimerRef.current);
+      if (longPressTimerRef.current !== null) window.clearTimeout(longPressTimerRef.current);
+
+      pressTimerRef.current = window.setTimeout(() => {
+        setPressingMsgId(msg.id);
+      }, 90);
+
+      longPressTimerRef.current = window.setTimeout(() => {
+        triggerHaptic('medium');
+        try {
+          window.getSelection?.()?.removeAllRanges();
+        } catch {}
+        suppressClickUntilRef.current = Date.now() + 450;
+        const rect = el.getBoundingClientRect();
+        openMenuForMessage(msg, displayText, rect, canRegenerate);
+        clearLongPressTimers();
+      }, 360);
+    },
+    onPointerMove: (e) => {
+      const start = pointerStartRef.current;
+      if (!start) return;
+      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) {
+        clearLongPressTimers();
+      }
+    },
+    onPointerUp: () => {
+      clearLongPressTimers();
+    },
+    onPointerCancel: () => {
+      clearLongPressTimers();
+    },
+    onContextMenu: (e) => {
+      e.preventDefault();
+      if (msg.streaming) return;
+      if (Date.now() < suppressClickUntilRef.current) return;
+      if (isInteractiveTarget(e.target)) return;
+      clearLongPressTimers();
+      triggerHaptic('medium');
+      try {
+        window.getSelection?.()?.removeAllRanges();
+      } catch {}
+      const rect = e.currentTarget.getBoundingClientRect();
+      openMenuForMessage(msg, displayText, rect, canRegenerate);
+    },
+    onClickCapture: (e) => {
+      if (Date.now() < suppressClickUntilRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+  });
 
   const handleAction = async (msgId: string, idx: number, action: CcaAction, openUi = false) => {
     const key = `${msgId}-${idx}`;
@@ -781,22 +1083,63 @@ export const ChatMessageStream: React.FC<ChatMessageStreamProps> = ({
     }
   };
 
+  const handleJumpToMessage = (targetId: string) => {
+    const node = document.querySelector<HTMLElement>(`[data-msg-id="${targetId}"]`);
+    if (!node) {
+      onToast('原消息已不在当前视图');
+      return;
+    }
+    triggerHaptic('light');
+    node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    node.classList.remove('cca-msg-flash-highlight');
+    // Force reflow so rapid repeat clicks replay animation
+    void node.offsetWidth;
+    node.classList.add('cca-msg-flash-highlight');
+    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => {
+      node.classList.remove('cca-msg-flash-highlight');
+    }, 1200);
+  };
+
+  const handleMenuCopy = async (text: string) => {
+    const ok = await copyToClipboard(text);
+    onToast(ok ? '已复制' : '复制失败');
+  };
+
+  const handleMenuFollowUp = (msg: ChatMessage, displayText: string) => {
+    if (!onFollowUp) return;
+    const excerpt = buildFollowUpExcerpt(displayText);
+    if (!excerpt) return;
+    onFollowUp({
+      messageId: msg.id,
+      role: msg.role === 'user' ? 'user' : 'assistant',
+      excerpt,
+    });
+  };
+
   return (
     <div className="flex flex-col gap-4 pt-2">
       {messages.map((msg, msgIdx) => {
         const isUser = msg.role === 'user';
         const displayContent = isUser
           ? (msg.streaming ? stripIncompleteActionFence(msg.content) : msg.content)
-          : msg.content;
+          : (msg.streaming ? stripIncompleteActionFence(msg.content) : msg.content);
         const isLatestAssistant = !isUser && msgIdx === lastAssistantIdx;
+        const canRegenerate = !isUser && !msg.streaming && hasPrecedingUserMessage(messages, msgIdx);
         const shouldAnimate = animateMsgIds.has(msg.id);
         const enterClass = shouldAnimate
           ? isUser
             ? 'cca-msg-user-enter'
             : 'cca-msg-assistant-enter'
           : '';
+        const touchHandlers = makeTouchHandlers(msg, displayContent, canRegenerate);
+        const isMenuOpen = menuTarget?.message.id === msg.id;
         return (
-          <div key={msg.id} className={`flex flex-col ${enterClass} ${isUser ? 'items-end' : 'items-start'}`}>
+          <div
+            key={msg.id}
+            data-msg-id={msg.id}
+            className={`flex flex-col ${enterClass} ${isUser ? 'items-end' : 'items-start'}`}
+          >
             {isUser ? (
               <>
                 {msg.interjected && (
@@ -804,6 +1147,17 @@ export const ChatMessageStream: React.FC<ChatMessageStreamProps> = ({
                     <CornerDownRight size={11} />
                     <span>插话</span>
                   </div>
+                )}
+                {msg.replyTo && (
+                  <button
+                    type="button"
+                    className="cca-msg-quote-chip"
+                    onClick={() => handleJumpToMessage(msg.replyTo!.messageId)}
+                    aria-label={`查看引用的${msg.replyTo.role === 'assistant' ? '回复' : '消息'}`}
+                  >
+                    <CornerDownRight size={11} className="shrink-0" />
+                    <span className="truncate">{msg.replyTo.excerpt}</span>
+                  </button>
                 )}
                 {msg.attachments && msg.attachments.length > 0 && (() => {
                   const imgAtts = msg.attachments.filter((a) => a.kind === 'image' && (a.previewUrl || a.dataUrl));
@@ -851,8 +1205,39 @@ export const ChatMessageStream: React.FC<ChatMessageStreamProps> = ({
                   );
                 })()}
                 {displayContent ? (
-                  <div className="max-w-[82%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 bg-[var(--accent)] text-[var(--accent-ink)] whitespace-pre-wrap break-words shadow-sm">
-                    {displayContent}
+                  <div className="cca-user-msg-row">
+                    <button
+                      type="button"
+                      className="cca-user-msg-more-btn"
+                      aria-haspopup="menu"
+                      aria-expanded={isMenuOpen}
+                      aria-label="消息操作"
+                      data-no-longpress="true"
+                      onClick={(e) => {
+                        triggerHaptic('light');
+                        const row = e.currentTarget.parentElement;
+                        const bubble = row?.querySelector('.cca-msg-touch-surface');
+                        const rect =
+                          bubble?.getBoundingClientRect() ??
+                          e.currentTarget.getBoundingClientRect();
+                        openMenuForMessage(msg, displayContent, rect, false);
+                      }}
+                    >
+                      <MoreHorizontal size={15} />
+                    </button>
+                    <div
+                      className="cca-msg-touch-surface is-user max-w-[82%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 bg-[var(--accent)] text-[var(--accent-ink)] whitespace-pre-wrap break-words shadow-sm"
+                      data-pressing={pressingMsgId === msg.id ? 'true' : undefined}
+                      data-menu-open={isMenuOpen ? 'true' : undefined}
+                      onPointerDown={touchHandlers.onPointerDown}
+                      onPointerMove={touchHandlers.onPointerMove}
+                      onPointerUp={touchHandlers.onPointerUp}
+                      onPointerCancel={touchHandlers.onPointerCancel}
+                      onContextMenu={touchHandlers.onContextMenu}
+                      onClickCapture={touchHandlers.onClickCapture}
+                    >
+                      {displayContent}
+                    </div>
                   </div>
                 ) : null}
                 {msg.links && msg.links.length > 0 && (
@@ -943,11 +1328,44 @@ export const ChatMessageStream: React.FC<ChatMessageStreamProps> = ({
                 onMarkActionExecuted={onMarkActionExecuted}
                 executingKey={executingKey}
                 onAction={handleAction}
+                canRegenerate={canRegenerate}
+                isPressing={pressingMsgId === msg.id}
+                isMenuOpen={isMenuOpen}
+                touchHandlers={touchHandlers}
+                onOpenMenu={(rect, text) => openMenuForMessage(msg, text, rect, canRegenerate)}
+                onFollowUp={onFollowUp}
+                onRecallMessage={onRecallMessage}
+                onRegenerateMessage={onRegenerateMessage}
+                onToast={onToast}
               />
             )}
           </div>
         );
       })}
+
+      <MessageActionMenu
+        target={menuTarget}
+        onClose={() => setMenuTarget(null)}
+        onCopy={(text) => {
+          void handleMenuCopy(text);
+        }}
+        onFollowUp={handleMenuFollowUp}
+        onEdit={(msg) => onEditMessage?.(msg)}
+        onRegenerate={(msg) => onRegenerateMessage?.(msg.id)}
+        onSelectText={(msg, text) =>
+          setSelectTextTarget({
+            text,
+            role: msg.role === 'user' ? 'user' : 'assistant',
+          })
+        }
+        onRecall={(msg) => onRecallMessage?.(msg.id)}
+      />
+
+      <MessageSelectTextSheet
+        target={selectTextTarget}
+        onClose={() => setSelectTextTarget(null)}
+        onToast={onToast}
+      />
     </div>
   );
 };
@@ -957,6 +1375,10 @@ interface ChatComposerFormProps {
   onInputChange: (value: string) => void;
   pendingAttachments: ChatAttachment[];
   onAddFiles: (files: FileList | File[]) => void;
+  onNativePickMedia?: (source: 'camera' | 'gallery' | 'file') => void;
+  quickChips?: string[];
+  onQuickChipClick?: (chip: string) => void;
+  onDismissQuickChips?: () => void;
   onRemoveAttachment: (id: string) => void;
   menuOpen: boolean;
   onMenuOpenChange: (open: boolean) => void;
@@ -973,6 +1395,11 @@ interface ChatComposerFormProps {
   canClear: boolean;
   clearLabel?: string;
   onClearMessages: () => void;
+  replyTo?: ChatReplyQuote | null;
+  onClearReplyTo?: () => void;
+  editingMessage?: { id: string; excerpt: string } | null;
+  onCancelEdit?: () => void;
+  focusSignal?: number;
   theme: ThemeMode;
 }
 
@@ -981,6 +1408,10 @@ export const ChatComposerForm: React.FC<ChatComposerFormProps> = ({
   onInputChange,
   pendingAttachments,
   onAddFiles,
+  onNativePickMedia,
+  quickChips,
+  onQuickChipClick,
+  onDismissQuickChips,
   onRemoveAttachment,
   menuOpen,
   onMenuOpenChange,
@@ -997,9 +1428,15 @@ export const ChatComposerForm: React.FC<ChatComposerFormProps> = ({
   canClear,
   clearLabel = '清空当前对话',
   onClearMessages,
+  replyTo,
+  onClearReplyTo,
+  editingMessage,
+  onCancelEdit,
+  focusSignal,
   theme,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const { mounted: menuMounted, active: menuActive } = useAnimatedPresence(menuOpen, 170);
@@ -1035,6 +1472,20 @@ export const ChatComposerForm: React.FC<ChatComposerFormProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [menuOpen, onMenuOpenChange]);
 
+  useEffect(() => {
+    if (!focusSignal) return;
+    const el = textareaRef.current;
+    if (!el) return;
+    const id = window.requestAnimationFrame(() => {
+      el.focus();
+      const len = el.value.length;
+      try {
+        el.setSelectionRange(len, len);
+      } catch {}
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [focusSignal]);
+
   const hasPayload = Boolean(input.trim() || pendingAttachments.length > 0);
   const effectiveTaskMode = showTaskMode && taskMode;
 
@@ -1048,6 +1499,17 @@ export const ChatComposerForm: React.FC<ChatComposerFormProps> = ({
         />
       )}
 
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files) onAddFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
       <input
         ref={imageInputRef}
         type="file"
@@ -1083,22 +1545,45 @@ export const ChatComposerForm: React.FC<ChatComposerFormProps> = ({
               className="flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-[var(--surface-elevated)] bg-transparent border-0 text-left text-[var(--text)] cca-card-press"
               onClick={() => {
                 onMenuOpenChange(false);
-                imageInputRef.current?.click();
+                if (isNativeAndroid && onNativePickMedia) {
+                  onNativePickMedia('camera');
+                } else {
+                  cameraInputRef.current?.click();
+                }
               }}
             >
-              <ImageIcon size={15} className="text-[var(--accent)]" />
-              发送图片
+              <Camera size={15} className="text-[var(--accent)]" />
+              拍照识图
             </button>
             <button
               type="button"
               className="flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-[var(--surface-elevated)] bg-transparent border-0 text-left text-[var(--text)] cca-card-press"
               onClick={() => {
                 onMenuOpenChange(false);
-                fileInputRef.current?.click();
+                if (isNativeAndroid && onNativePickMedia) {
+                  onNativePickMedia('gallery');
+                } else {
+                  imageInputRef.current?.click();
+                }
+              }}
+            >
+              <ImageIcon size={15} className="text-[var(--accent)]" />
+              相册选图
+            </button>
+            <button
+              type="button"
+              className="flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-[var(--surface-elevated)] bg-transparent border-0 text-left text-[var(--text)] cca-card-press"
+              onClick={() => {
+                onMenuOpenChange(false);
+                if (isNativeAndroid && onNativePickMedia) {
+                  onNativePickMedia('file');
+                } else {
+                  fileInputRef.current?.click();
+                }
               }}
             >
               <Paperclip size={15} className="text-[var(--accent)]" />
-              发送文件
+              发 PDF / 文件
             </button>
             {showTaskMode && onTaskModeChange && (
               <button
@@ -1161,6 +1646,31 @@ export const ChatComposerForm: React.FC<ChatComposerFormProps> = ({
           </div>
         )}
 
+        {quickChips && quickChips.length > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            {quickChips.map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                className="px-3 py-1 rounded-full bg-[var(--surface)] border border-[var(--border)] text-[12px] text-[var(--text)] shrink-0 cca-card-press hover:bg-[var(--surface-elevated)]"
+                onClick={() => onQuickChipClick?.(chip)}
+              >
+                {chip}
+              </button>
+            ))}
+            {onDismissQuickChips && (
+              <button
+                type="button"
+                aria-label="收起快捷建议"
+                className="w-6 h-6 rounded-full bg-[var(--surface-elevated)] border-0 flex items-center justify-center text-[var(--text-faint)] shrink-0"
+                onClick={onDismissQuickChips}
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+        )}
+
         {pendingAttachments.length > 0 && (
           <div className="cca-attach-strip no-scrollbar">
             {pendingAttachments.map((att) =>
@@ -1181,7 +1691,10 @@ export const ChatComposerForm: React.FC<ChatComposerFormProps> = ({
                   <FileText size={15} className="text-[var(--accent)] shrink-0" />
                   <div className="min-w-0">
                     <div className="text-[12.5px] font-medium truncate max-w-[140px]">{att.name}</div>
-                    <div className="text-[10.5px] text-[var(--text-faint)] tabular">{formatFileSize(att.size)}</div>
+                    <div className="text-[10.5px] text-[var(--text-faint)] tabular">
+                      {att.pageCount ? `${att.pageCount} 页` : formatFileSize(att.size)}
+                      {att.ocrUsed ? ' · OCR' : att.extractedText ? ' · 已解析' : ''}
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -1194,6 +1707,40 @@ export const ChatComposerForm: React.FC<ChatComposerFormProps> = ({
                 </div>
               )
             )}
+          </div>
+        )}
+
+        {(editingMessage || replyTo) && (
+          <div className={`cca-composer-context-bar${editingMessage ? ' is-edit' : ''}`}>
+            <div className="min-w-0 flex-1 flex items-center gap-2">
+              {editingMessage ? (
+                <Pencil size={13.5} className="text-[var(--accent)] shrink-0" />
+              ) : (
+                <CornerDownRight size={13.5} className="text-[var(--accent)] shrink-0" />
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="text-[11px] font-semibold text-[var(--accent)] leading-tight">
+                  {editingMessage
+                    ? '正在编辑消息'
+                    : `追问 ${replyTo?.role === 'assistant' ? 'Zest' : '自己'}`}
+                </div>
+                <div className="text-[12px] text-[var(--text-muted)] truncate leading-snug">
+                  {editingMessage ? editingMessage.excerpt : replyTo?.excerpt}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-label={editingMessage ? '取消编辑' : '取消追问'}
+              className="w-6 h-6 rounded-full bg-transparent hover:bg-[var(--surface-hover)] border-0 flex items-center justify-center text-[var(--text-muted)] shrink-0"
+              onClick={() => {
+                triggerHaptic('light');
+                if (editingMessage) onCancelEdit?.();
+                else onClearReplyTo?.();
+              }}
+            >
+              <X size={13.5} />
+            </button>
           </div>
         )}
 

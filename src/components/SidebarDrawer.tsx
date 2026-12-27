@@ -9,6 +9,7 @@ import {
   Settings,
   SquareCheck,
   SquarePen,
+  Wallet,
   X,
 } from 'lucide-react';
 import type { InstalledPlugin, SideChatThread, TabId } from '../types/cca';
@@ -274,6 +275,18 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
             <button
               type="button"
               className="cca-drawer-row"
+              data-active={!openPluginId && tab === 'ledger'}
+              onClick={() => {
+                onSelectTab('ledger');
+                onClose();
+              }}
+            >
+              <Wallet size={19} strokeWidth={1.8} />
+              <span>账本</span>
+            </button>
+            <button
+              type="button"
+              className="cca-drawer-row"
               data-active={!openPluginId && tab === 'approvals'}
               onClick={() => {
                 onSelectTab('approvals');
@@ -300,7 +313,10 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               aria-label="刷新插件"
               disabled={syncingPlugins}
               className="cca-icon-btn w-7 h-7"
-              onClick={onSyncPlugins}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSyncPlugins();
+              }}
             >
               <RefreshCw size={13} className={syncingPlugins ? 'animate-spin' : ''} />
             </button>

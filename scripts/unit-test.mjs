@@ -84,7 +84,12 @@ async function main() {
     assert.equal(providers.detectPhoneProtocol('qwen2.5-vl-72b-instruct', 'auto'), 'som');
 
     // 2. Transpile & test memoryEngine.ts
-    const memPath = await transpileModule('src/services/memoryEngine.ts', tmpDir);
+    const memBridgeStub = path.join(tmpDir, 'src/bridge/ccaBridge.mjs');
+    await fs.mkdir(path.dirname(memBridgeStub), { recursive: true });
+    await fs.writeFile(memBridgeStub, 'export const isNativeAndroid = false; export const ccaBridge = {};\n', 'utf8');
+    const memPath = await transpileModule('src/services/memoryEngine.ts', tmpDir, [
+      ["'../bridge/ccaBridge'", "'../bridge/ccaBridge.mjs'"],
+    ]);
     const mem = await import(pathToFileURL(memPath).href);
 
     let store = mem.createEmptyMemoryStore();
@@ -280,6 +285,428 @@ async function main() {
     assert.ok(!proactiveUi.includes('type="checkbox"'), 'ProactiveSettingsView must have ZERO checkbox toggles');
     const tasksUi = await fs.readFile(path.join(root, 'src/components/TasksView.tsx'), 'utf8');
     assert.ok(!tasksUi.includes('实时画面') && !tasksUi.includes('fetchVmStatus'), 'TasksView must have no Cloud Browser VM code');
+
+    // 11. Test webSearch parsers & linkReader HTML extraction & builtinTools
+    const wsPath = await transpileModule('src/services/connectors/webSearch.ts', tmpDir, [
+      ["'./http'", "'./http.mjs'"],
+    ]);
+    const ws = await import(pathToFileURL(wsPath).href);
+    const bochaParsed = ws.parseBochaResponse(
+      JSON.stringify({ data: { webPages: { value: [{ name: '测试标题', url: 'https://example.com/a', summary: '这是一段中文摘要', datePublished: '2026-12-27T08:00:00Z' }] } } }),
+      '测试',
+      5
+    );
+    assert.equal(bochaParsed.ok, true);
+    assert.equal(bochaParsed.results[0].title, '测试标题');
+    assert.equal(bochaParsed.results[0].publishedAt, '2026-12-27');
+
+    const tavilyParsed = ws.parseTavilyResponse(
+      JSON.stringify({ results: [{ title: 'T1', url: 'https://t.example/1', content: 'Tavily snippet' }] }),
+      't',
+      5
+    );
+    assert.equal(tavilyParsed.ok, true);
+
+    const serperParsed = ws.parseSerperResponse(
+      JSON.stringify({ organic: [{ title: 'S1', link: 'https://s.example/1', snippet: 'Serper snippet' }] }),
+      's',
+      5
+    );
+    assert.equal(serperParsed.ok, true);
+
+    const bingItems = ws.parseBingHtmlResults(
+      '<ol><li class="b_algo"><h2><a href="https://cn.example.com/p">Bing <b>结果</b></a></h2><div class="b_caption"><p>摘要内容 &amp; 详情</p></div></li></ol>',
+      5
+    );
+    assert.equal(bingItems.length, 1);
+    assert.equal(bingItems[0].title, 'Bing 结果');
+    assert.equal(bingItems[0].snippet, '摘要内容 & 详情');
+
+    const ddgItems = ws.parseDuckDuckGoHtmlResults(
+      '<div class="result"><div class="result__body"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fdoc">DDG 标题</a><a class="result__snippet">DDG 摘要</a></div></div>',
+      5
+    );
+    assert.equal(ddgItems.length, 1);
+    assert.equal(ddgItems[0].url, 'https://example.org/doc');
+
+    const lrPath = await transpileModule('src/services/connectors/linkReader.ts', tmpDir, [
+      ["'./http'", "'./http.mjs'"],
+    ]);
+    const lr = await import(pathToFileURL(lrPath).href);
+    const extracted = lr.extractWebpageContent(
+      '<html><head><title>文章标题</title><meta name="description" content="简介"></head><body><nav>导航栏垃圾</nav><article><h1>主标题</h1><p>这是正文第一段，包含足够长的中文内容用于验证文章提取能力是否正常工作。</p><p>第二段补充更多细节。</p></article><script>alert(1)</script></body></html>',
+      'https://example.com/post'
+    );
+    assert.equal(extracted.ok, true);
+    assert.equal(extracted.title, '文章标题');
+    assert.ok(extracted.content.includes('正文第一段'));
+    assert.ok(!extracted.content.includes('导航栏垃圾'));
+    assert.ok(!extracted.content.includes('alert(1)'));
+
+    const blocked = lr.extractWebpageContent(
+      '<html><head><title>Just a moment...</title></head><body><p>Please verify you are human</p></body></html>',
+      'https://blocked.example'
+    );
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.blocked, true);
+
+    // Real hub plugin helpers (sliced straight from src/services/hub.ts)
+    const hubSrc = await fs.readFile(path.join(root, 'src/services/hub.ts'), 'utf8');
+    const pluginSecMatch = hubSrc.match(/\/\/ ---------- Local Plugins ----------[\s\S]*?export async function fetchPluginData/);
+    assert.ok(pluginSecMatch, 'Local Plugins section must exist in hub.ts');
+    const pluginSecBody = pluginSecMatch[0].replace(/export async function fetchPluginData$/, '');
+    const hubSliceTmp = path.join(tmpDir, 'src/services/hub.mjs');
+    const hubSliceTranspiled = ts.transpileModule(
+      `const KEYS = { plugins: 'xcc.local.plugins' };
+       const STORAGE_KEYS = { dismissedPlugins: 'cca.plugins.claw.dismissed.v1' };
+       function readStore(k, f) { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : f; } catch { return f; } }
+       function writeStore(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
+       ${pluginSecBody}`,
+      { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }
+    );
+    await fs.writeFile(hubSliceTmp, hubSliceTranspiled.outputText, 'utf8');
+    const hubPlugins = await import(pathToFileURL(hubSliceTmp).href);
+
+    // sanitizePluginPermissions filters invalid perms and defaults to ['notify']
+    assert.deepEqual(hubPlugins.sanitizePluginPermissions(['storage', 'notify', 'notify', 'sms.auto']), ['notify']);
+    assert.deepEqual(hubPlugins.sanitizePluginPermissions([]), ['notify']);
+    assert.deepEqual(hubPlugins.sanitizePluginPermissions(['inbox.read', 'bad']), ['inbox.read']);
+
+    // upsertLocalPluginSync clears dismissed entry and auto-bumps patch version on update
+    localStorage.setItem('cca.plugins.claw.dismissed.v1', JSON.stringify({ 'express-helper': '1.0.0' }));
+    const saved1 = hubPlugins.upsertLocalPluginSync({
+      id: 'express-helper',
+      name: '快递助手',
+      description: 'desc',
+      version: '1.0.0',
+      placement: 'page',
+      permissions: ['storage', 'notify'],
+      author: 'Zest',
+      updatedAt: 1,
+      html: '<div>v1</div>',
+    });
+    assert.equal(saved1[0].version, '1.0.0');
+    assert.deepEqual(saved1[0].permissions, ['notify']);
+    assert.equal(JSON.parse(localStorage.getItem('cca.plugins.claw.dismissed.v1'))['express-helper'], undefined);
+
+    const saved2 = hubPlugins.upsertLocalPluginSync({
+      id: 'express-helper',
+      name: '快递助手',
+      description: 'desc2',
+      version: '1.0.0',
+      placement: 'page',
+      permissions: ['notify'],
+      author: 'Zest',
+      updatedAt: 2,
+      html: '<div>v2</div>',
+    });
+    assert.equal(saved2[0].version, '1.0.1', 're-saving same version must auto-bump patch version');
+
+    const btPath = await transpileModule('src/services/builtinTools.ts', tmpDir, [
+      ["'./connectors/linkReader'", "'./connectors/linkReader.mjs'"],
+      ["'./connectors/webSearch'", "'./connectors/webSearch.mjs'"],
+      ["'./hub'", "'./hub.mjs'"],
+    ]);
+    const bt = await import(pathToFileURL(btPath).href);
+    const bTools = bt.getEnabledBuiltinTools([{ id: 'web-search', name: '联网搜索', category: '生活服务', access: 'auto', config: {} }]);
+    assert.equal(bTools.length, 6);
+    assert.ok(bTools.some((t) => t.toolName === 'zest_web_search'));
+    assert.ok(bTools.some((t) => t.toolName === 'zest_read_webpage'));
+    assert.ok(bTools.some((t) => t.toolName === 'zest_ledger_query'));
+    assert.ok(bTools.some((t) => t.toolName === 'zest_plugin_list'));
+    assert.ok(bTools.some((t) => t.toolName === 'zest_plugin_save'));
+    assert.ok(bTools.some((t) => t.toolName === 'zest_plugin_delete'));
+
+    // Real parseCcaActions hardening tests (sliced from src/services/directLlm.ts)
+    const directSrc = await fs.readFile(path.join(root, 'src/services/directLlm.ts'), 'utf8');
+    const parseSecMatch = directSrc.match(/function repairLlmJson[\s\S]*?return \{ cleanText, actions \};\n\}/);
+    assert.ok(parseSecMatch, 'parseCcaActions hardened helpers must exist in directLlm.ts');
+    const parseTmp = path.join(tmpDir, 'parse-actions.mjs');
+    const parseTranspiled = ts.transpileModule(parseSecMatch[0], {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    });
+    await fs.writeFile(parseTmp, parseTranspiled.outputText, 'utf8');
+    const parserMod = await import(pathToFileURL(parseTmp).href);
+
+    // (a) Standard plugin_save
+    const pA = parserMod.parseCcaActions('好了\n```cca-action\n{"type":"plugin_save","id":"demo-a","name":"演示A","html":"<div>A</div>"}\n```');
+    assert.equal(pA.cleanText, '好了');
+    assert.equal(pA.actions.length, 1);
+    assert.equal(pA.actions[0].id, 'demo-a');
+
+    // (b) Raw unescaped newlines inside html + trailing comma
+    const pB = parserMod.parseCcaActions('创建好了\n```cca-action\n{"type":"plugin_save","id":"demo-b","name":"演示B","html":"<div>\nline2\n</div>",}\n```');
+    assert.equal(pB.actions.length, 1);
+    assert.equal(pB.actions[0].id, 'demo-b');
+    assert.ok(pB.actions[0].html.includes('line2'));
+
+    // (c) Unclosed trailing fence
+    const pC = parserMod.parseCcaActions('试试看\n```cca-action\n{"type":"plugin_save","id":"demo-c","name":"演示C","html":"<p>C</p>"}');
+    assert.equal(pC.cleanText, '试试看');
+    assert.equal(pC.actions.length, 1);
+    assert.equal(pC.actions[0].id, 'demo-c');
+
+    // 12. Test local auto-ledger parsing, categorization, OTP/promo filter, 3-min dedup & CSV export
+    const ledgerPath = await transpileModule('src/services/ledger.ts', tmpDir, [
+      ["'../bridge/ccaBridge'", "'../bridge/ccaBridge.mjs'"],
+    ]);
+    const ledger = await import(pathToFileURL(ledgerPath).href);
+
+    const wxPay = ledger.parsePaymentEvent('微信支付凭证\n付款金额¥23.50\n收款方：瑞幸咖啡', {
+      packageName: 'com.tencent.mm',
+      title: '微信支付',
+      app: '微信',
+      timestamp: 1_700_000_000_000,
+    });
+    assert.ok(wxPay, 'WeChat Pay notification must parse');
+    assert.equal(wxPay.direction, 'expense');
+    assert.equal(wxPay.amountCents, 2350);
+    assert.equal(wxPay.category, '餐饮');
+    assert.equal(wxPay.account, '微信支付');
+
+    // Non-payment WeChat chat message MUST be rejected
+    const wxChat = ledger.parsePaymentEvent('晚上一起吃饭吧，AA转你50元', {
+      packageName: 'com.tencent.mm',
+      title: '张三',
+      app: '微信',
+      timestamp: 1_700_000_000_000,
+    });
+    assert.equal(wxChat, null, 'Regular WeChat chat message must NEVER parse as ledger entry');
+
+    const bankSms = ledger.parsePaymentEvent('您尾号3028账户消费支出人民币23.50元（瑞幸咖啡）。', {
+      title: '95555',
+      app: '招商银行',
+      source: 'sms',
+      timestamp: 1_700_000_045_000, // 45s later -> should dedup!
+    });
+    assert.ok(bankSms, 'Bank SMS must parse');
+    assert.equal(bankSms.amountCents, 2350);
+
+    // Promo & OTP MUST be rejected
+    assert.equal(ledger.parsePaymentEvent('支付宝送您5元立减金，消费满10元可用', { packageName: 'com.eg.android.AlipayGphone' }), null);
+    assert.equal(ledger.parsePaymentEvent('【招商银行】验证码123456，付款金额50元', { source: 'sms' }), null);
+
+    // 3-minute cross-channel dedup check (Web localStorage mode)
+    const add1 = await ledger.addLedgerEntry({ ...wxPay, source: 'notification' }, true);
+    const add2 = await ledger.addLedgerEntry({ ...bankSms, source: 'sms' }, true);
+    assert.equal(add1.ok, true);
+    assert.equal(add1.deduplicated, false);
+    assert.equal(add2.ok, true);
+    assert.equal(add2.deduplicated, true);
+
+    const allLedger = await ledger.queryLedgerEntries({});
+    assert.equal(allLedger.length, 1);
+    const csv = ledger.exportLedgerCsv(allLedger);
+    assert.ok(csv.includes('瑞幸咖啡') && csv.includes('23.50'));
+
+    // 13. Test pickupMeta (relative dates, SMS sender stripping, goods extraction, cross-match & WeChat gate, notes)
+    const pickupMetaPath = await transpileModule('src/services/pickupMeta.ts', tmpDir, [
+      ["'./connectors/express'", "'./connectors/express.mjs'"],
+    ]);
+    const pickupMeta = await import(pathToFileURL(pickupMetaPath).href);
+
+    // Midnight boundary test: 2026-12-27 00:05 vs 2026-12-26 23:55 (only 10 minutes apart, must be 昨天!)
+    const nowRef = new Date(2026, 11, 27, 0, 5, 0).getTime();
+    const todayInfo = pickupMeta.formatRelativePickupDate(new Date(2026, 11, 27, 0, 1, 0).getTime(), nowRef);
+    assert.equal(todayInfo.dayLabel, '今天');
+    assert.equal(todayInfo.shortDayLabel, '今天');
+    assert.equal(todayInfo.bucket, 'today');
+    assert.equal(todayInfo.timeLabel, '00:01');
+
+    const yestBoundary = pickupMeta.formatRelativePickupDate(new Date(2026, 11, 26, 23, 55, 0).getTime(), nowRef);
+    assert.equal(yestBoundary.dayLabel, '昨天');
+    assert.equal(yestBoundary.shortDayLabel, '昨天');
+    assert.equal(yestBoundary.bucket, 'yesterday');
+    assert.equal(yestBoundary.timeLabel, '23:55');
+
+    const twoDaysAgo = pickupMeta.formatRelativePickupDate(new Date(2026, 11, 25, 14, 20, 0).getTime(), nowRef);
+    assert.equal(twoDaysAgo.dayLabel, '前天');
+    assert.equal(twoDaysAgo.bucket, 'earlier');
+
+    const sameYearEarlier = pickupMeta.formatRelativePickupDate(new Date(2026, 10, 12, 9, 5, 0).getTime(), nowRef);
+    assert.equal(sameYearEarlier.dayLabel, '11月12日');
+    assert.equal(sameYearEarlier.shortDayLabel, '11/12');
+    assert.equal(sameYearEarlier.timeLabel, '09:05');
+
+    const prevYear = pickupMeta.formatRelativePickupDate(new Date(2025, 11, 31, 22, 30, 0).getTime(), nowRef);
+    assert.equal(prevYear.dayLabel, '2025/12/31');
+    assert.equal(prevYear.shortDayLabel, '2025/12/31');
+
+    // Strip SMS numeric shortcode prefix
+    assert.equal(
+      pickupMeta.stripLeadingSmsSender('106892911000254 【中通快递】您运单号 7890 已发出'),
+      '【中通快递】您运单号 7890 已发出'
+    );
+    assert.equal(
+      pickupMeta.stripLeadingSmsSender('【兔喜生活】凭取件码3-3-6877取件'),
+      '【兔喜生活】凭取件码3-3-6877取件'
+    );
+
+    // Goods extraction
+    const gTb = pickupMeta.extractGoodsFromText('【淘宝】您购买的「无线蓝牙耳机」已发货，中通快递尾号0254');
+    assert.equal(gTb.itemName, '无线蓝牙耳机');
+    assert.equal(gTb.platform, '淘宝');
+    assert.equal(gTb.trackingTail, '0254');
+
+    const gJd = pickupMeta.extractGoodsFromText('【京东】您的订单（人体工学鼠标）已发出，运单号 JD012345678901');
+    assert.equal(gJd.itemName, '人体工学鼠标');
+    assert.equal(gJd.platform, '京东');
+    assert.equal(gJd.trackingNo, 'JD012345678901');
+
+    const gSf = pickupMeta.extractGoodsFromText('【顺丰速运】快件内容：冰美式咖啡，单号 SF1234567890123');
+    assert.equal(gSf.itemName, '冰美式咖啡');
+    assert.equal(gSf.trackingNo, 'SF1234567890123');
+
+    const gStation = pickupMeta.extractGoodsFromText('【兔喜生活】凭取件码3-3-6877到首都医科大学东二门中通快递取件');
+    assert.equal(gStation.itemName, '');
+
+    // Cross-matching + WeChat privacy exclusion + custom notes override
+    const evPickup = {
+      id: 'ev-pick',
+      source: 'sms',
+      app: '5G信息',
+      title: '兔喜生活',
+      body: '【兔喜生活】凭取件码3-3-6877取件，尾号0254',
+      timestamp: nowRef,
+    };
+    const evShipSms = {
+      id: 'ev-ship',
+      source: 'sms',
+      app: '5G信息',
+      title: '淘宝',
+      body: '【淘宝】您购买的硅胶手机壳已发出，单号 789012340254',
+      timestamp: nowRef - 2 * 86_400_000,
+    };
+    const evWeChat = {
+      id: 'ev-wx',
+      source: 'notification',
+      app: '微信',
+      packageName: 'com.tencent.mm',
+      noLlm: true,
+      title: '好友',
+      body: '商品：秘密礼物 单号尾号9999',
+      timestamp: nowRef - 3600_000,
+    };
+
+    const matchedDetail = pickupMeta.resolvePickupDetail({
+      id: evPickup.id,
+      code: '3-3-6877',
+      body: evPickup.body,
+      timestamp: evPickup.timestamp,
+      events: [evPickup, evShipSms, evWeChat],
+      shipments: [],
+      customNotes: {},
+    });
+    assert.equal(matchedDetail.itemName, '硅胶手机壳');
+    assert.equal(matchedDetail.itemSource, 'matched');
+    assert.equal(matchedDetail.platform, '淘宝');
+
+    const wxBlocked = pickupMeta.resolvePickupDetail({
+      id: 'ev-wx-target',
+      code: '9-9-9999',
+      body: '【驿站】凭取件码9-9-9999取件，尾号9999',
+      timestamp: nowRef,
+      events: [evWeChat],
+      shipments: [],
+      customNotes: {},
+    });
+    assert.equal(wxBlocked.itemName, '');
+    assert.equal(wxBlocked.itemSource, 'none');
+
+    const savedNotes = pickupMeta.savePickupNote(matchedDetail.noteKey, '黑色 MagSafe 壳');
+    assert.equal(pickupMeta.loadPickupNotes()[matchedDetail.noteKey], '黑色 MagSafe 壳');
+    const customOverride = pickupMeta.resolvePickupDetail({
+      id: evPickup.id,
+      code: '3-3-6877',
+      body: evPickup.body,
+      timestamp: evPickup.timestamp,
+      events: [evPickup, evShipSms],
+      shipments: [],
+      customNotes: savedNotes,
+    });
+    assert.equal(customOverride.itemName, '黑色 MagSafe 壳');
+    assert.equal(customOverride.itemSource, 'custom');
+
+    const clearedNotes = pickupMeta.savePickupNote(matchedDetail.noteKey, '   ');
+    assert.equal(clearedNotes[matchedDetail.noteKey], undefined);
+
+    // Transpile & test messageActions.ts
+    const msgActionsPath = await transpileModule('src/services/messageActions.ts', tmpDir);
+    const ma = await import(pathToFileURL(msgActionsPath).href);
+
+    // 1. buildFollowUpExcerpt strips markdown & truncates cleanly
+    const excerptRaw = '## 标题\n- 第一条 **加粗** 和 [链接](https://example.com)\n```js\nconst a = 1;\n```\n`inline` 文本';
+    const excerptClean = ma.buildFollowUpExcerpt(excerptRaw, 72);
+    assert.ok(!excerptClean.includes('##'), 'should strip heading markers');
+    assert.ok(!excerptClean.includes('**'), 'should strip bold markers');
+    assert.ok(!excerptClean.includes('```'), 'should strip code fences');
+    assert.ok(!excerptClean.includes('https://example.com'), 'should unwrap link url');
+    assert.ok(excerptClean.includes('链接'), 'should preserve link label');
+    assert.ok(excerptClean.includes('inline'), 'should preserve inline code text');
+    const excerptTrunc = ma.buildFollowUpExcerpt('a'.repeat(100), 20);
+    assert.equal(excerptTrunc.length, 20);
+    assert.ok(excerptTrunc.endsWith('…'));
+
+    // 2. formatReplyQuotePrompt formats both assistant and user follow-up prompts
+    const assistantQuote = ma.formatReplyQuotePrompt({
+      messageId: 'a-1',
+      role: 'assistant',
+      excerpt: '建议明天带伞',
+    });
+    assert.ok(assistantQuote.startsWith('【针对 Zest 刚才的回复追问】'));
+    assert.ok(assistantQuote.includes('> 建议明天带伞'));
+
+    const userQuote = ma.formatReplyQuotePrompt({
+      messageId: 'u-1',
+      role: 'user',
+      excerpt: '十一点提醒我拿快递',
+    });
+    assert.ok(userQuote.startsWith('【针对刚才这条消息追问】'));
+    assert.ok(userQuote.includes('> 十一点提醒我拿快递'));
+
+    // 3. computeRecalledMessages
+    const sampleThread = [
+      { id: 'u1', role: 'user', content: 'hi', createdAt: 1 },
+      { id: 'a1', role: 'assistant', content: 'hello', createdAt: 2 },
+      { id: 'u2', role: 'user', content: 'remind me', createdAt: 3 },
+      { id: 'a2', role: 'assistant', content: 'done', createdAt: 4 },
+    ];
+    const recPair = ma.computeRecalledMessages(sampleThread, 'u1');
+    assert.equal(recPair.recalledPair, true);
+    assert.deepEqual(recPair.removedIds, ['u1', 'a1']);
+    assert.deepEqual(recPair.nextMessages.map((m) => m.id), ['u2', 'a2']);
+
+    const recSingle = ma.computeRecalledMessages(sampleThread, 'a1');
+    assert.equal(recSingle.recalledPair, false);
+    assert.deepEqual(recSingle.removedIds, ['a1']);
+    assert.deepEqual(recSingle.nextMessages.map((m) => m.id), ['u1', 'u2', 'a2']);
+
+    const recMissing = ma.computeRecalledMessages(sampleThread, 'nope');
+    assert.equal(recMissing.recalledPair, false);
+    assert.deepEqual(recMissing.removedIds, []);
+    assert.equal(recMissing.nextMessages.length, 4);
+
+    // 4. computeRegenerateSlice
+    const regen = ma.computeRegenerateSlice(sampleThread, 'a2');
+    assert.ok(regen);
+    assert.equal(regen.userMessage.id, 'u2');
+    assert.deepEqual(regen.baseMessages.map((m) => m.id), ['u1', 'a1']);
+    assert.equal(
+      ma.computeRegenerateSlice([{ id: 'a0', role: 'assistant', content: 'welcome', createdAt: 0 }], 'a0'),
+      null
+    );
+
+    // 5. computeEditResendSlice
+    const editSlice = ma.computeEditResendSlice(sampleThread, 'u2');
+    assert.ok(editSlice);
+    assert.equal(editSlice.originalMessage.id, 'u2');
+    assert.deepEqual(editSlice.baseMessages.map((m) => m.id), ['u1', 'a1']);
+    assert.equal(ma.computeEditResendSlice(sampleThread, 'a2'), null);
+
+    // 6. hasPrecedingUserMessage
+    assert.equal(ma.hasPrecedingUserMessage(sampleThread, 0), false);
+    assert.equal(ma.hasPrecedingUserMessage(sampleThread, 1), true);
+    assert.equal(ma.hasPrecedingUserMessage([{ id: 'a0', role: 'assistant', content: 'hi', createdAt: 0 }], 0), false);
 
     console.log('ALL_UNIT_TESTS_PASSED');
   } finally {

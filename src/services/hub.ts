@@ -3,7 +3,7 @@
  * Zero remote Hub / OpenClaw required.
  */
 import { ccaBridge, isNativeAndroid } from '../bridge/ccaBridge';
-import { DEFAULT_CLOUD_CONNECTORS, DEFAULT_PROACTIVE_CONFIG } from '../data/defaults';
+import { DEFAULT_CLOUD_CONNECTORS, DEFAULT_PROACTIVE_CONFIG, STORAGE_KEYS } from '../data/defaults';
 import { ZEST_PROACTIVE_VOICE_RULES } from '../data/personaSkill';
 import { normalizeChatCompletionsUrl, resolveActiveChatLlm } from '../data/providers';
 import type {
@@ -12,6 +12,7 @@ import type {
   BriefingItem,
   CalendarEventItem,
   CapturedEvent,
+  CCAPermission,
   CCAModelOption,
   CcaSettings,
   CcaTask,
@@ -40,7 +41,9 @@ import { queryKuaidi100Direct, testExpressDirect } from './connectors/express';
 import { fetchGitHubDigestDirect, fetchRssDigestDirect, fetchSteamDigestDirect, testGitHubDirect, testRssDirect, testSteamDirect } from './connectors/feeds';
 import { getFeishuSummaryDirect, testFeishuDirect } from './connectors/feishu';
 import { httpRequest, withTimeout } from './connectors/http';
+import { readWebpageDirect } from './connectors/linkReader';
 import { queryQWeatherDirect } from './connectors/qweather';
+import { testWebSearchDirect, type WebSearchProvider } from './connectors/webSearch';
 import { testDirectMcpConnector } from './mcpClient';
 import { loadMemoryStore, MEMORY_CATEGORY_LABELS, saveMemoryStore, upsertMemoryFact } from './memoryEngine';
 import { checkForAppUpdate, type ParsedAppUpdate } from './updater';
@@ -104,20 +107,93 @@ export async function hubHealth(_settings: HubConn): Promise<{ ok: boolean; stat
 }
 
 // ---------- Local Plugins ----------
+export const LOCAL_PLUGINS_CHANGED_EVENT = 'zest:plugins-changed';
+
+export const VALID_CCA_PERMISSIONS: ReadonlySet<CCAPermission> = new Set<CCAPermission>([
+  'assistant',
+  'notify',
+  'deeplink',
+  'calendar.read',
+  'calendar.write',
+  'inbox.read',
+  'alarm',
+  'reminders',
+  'tasks',
+  'plugins.bridge',
+]);
+
+export function sanitizePluginPermissions(raw?: unknown): CCAPermission[] {
+  if (!Array.isArray(raw)) return ['notify'];
+  const out: CCAPermission[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const perm = item.trim() as CCAPermission;
+    if (VALID_CCA_PERMISSIONS.has(perm) && !seen.has(perm)) {
+      seen.add(perm);
+      out.push(perm);
+    }
+  }
+  return out.length > 0 ? out : ['notify'];
+}
+
+function bumpPatchVersion(v: string): string {
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec((v || '').trim());
+  if (!m) return '1.0.1';
+  return `${m[1]}.${m[2]}.${Number(m[3]) + 1}`;
+}
+
+function clearDismissedPluginLocal(id: string): void {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.dismissedPlugins);
+    if (!raw) return;
+    const map = JSON.parse(raw) as Record<string, string>;
+    if (map && typeof map === 'object' && id in map) {
+      delete map[id];
+      localStorage.setItem(STORAGE_KEYS.dismissedPlugins, JSON.stringify(map));
+    }
+  } catch {}
+}
+
+function notifyLocalPluginsChanged(detail: { id?: string; action: 'save' | 'delete' }): void {
+  if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(LOCAL_PLUGINS_CHANGED_EVENT, { detail }));
+  }
+}
+
+export function listLocalPluginsSync(): RemotePlugin[] {
+  return readStore<RemotePlugin[]>(KEYS.plugins, []);
+}
+
 export async function fetchPlugins(_settings: HubConn): Promise<{ plugins: RemotePlugin[]; errors: string[] }> {
-  return { plugins: readStore<RemotePlugin[]>(KEYS.plugins, []), errors: [] };
+  return { plugins: listLocalPluginsSync(), errors: [] };
 }
 
 export function upsertLocalPluginSync(plugin: RemotePlugin): RemotePlugin[] {
   const list = readStore<RemotePlugin[]>(KEYS.plugins, []);
-  const next = [plugin, ...list.filter((p) => p.id !== plugin.id)];
+  const existing = list.find((p) => p.id === plugin.id);
+  const nextVersion =
+    existing && (!plugin.version || plugin.version === existing.version)
+      ? bumpPatchVersion(existing.version)
+      : plugin.version || '1.0.0';
+  const saved: RemotePlugin = {
+    ...plugin,
+    version: nextVersion,
+    permissions: sanitizePluginPermissions(plugin.permissions),
+    updatedAt: Date.now(),
+  };
+  const next = [saved, ...list.filter((p) => p.id !== saved.id)];
   writeStore(KEYS.plugins, next);
+  clearDismissedPluginLocal(saved.id);
+  notifyLocalPluginsChanged({ id: saved.id, action: 'save' });
   return next;
 }
 
 export async function deleteRemotePlugin(_settings: HubConn, id: string): Promise<{ ok: boolean }> {
   const list = readStore<RemotePlugin[]>(KEYS.plugins, []);
   writeStore(KEYS.plugins, list.filter((p) => p.id !== id));
+  clearDismissedPluginLocal(id);
+  notifyLocalPluginsChanged({ id, action: 'delete' });
   return { ok: true };
 }
 
@@ -720,6 +796,7 @@ export async function addShipment(
     pickupCode: input.pickupCode,
     station: input.station,
     deadline: input.deadline,
+    smsEventId: input.smsEventId,
     status: input.status || (input.pickupCode ? 'arrived' : 'in_transit'),
     statusLabel: input.pickupCode ? '待取件' : '运输中',
     latestTrace: input.note || input.station || '已本地登记',
@@ -1000,30 +1077,34 @@ export async function fetchConnectorContext(
   return { sections: results };
 }
 
+export async function testWebSearch(_settings: HubConn, payload: { provider?: string; bochaKey?: string; tavilyKey?: string; serperKey?: string }): Promise<{ ok: boolean; message: string }> {
+  const raw = String(payload?.provider || 'auto');
+  const provider: WebSearchProvider = raw === 'bocha' || raw === 'tavily' || raw === 'serper' || raw === 'free' ? raw : 'auto';
+  return testWebSearchDirect({
+    provider,
+    bochaKey: String(payload?.bochaKey || ''),
+    tavilyKey: String(payload?.tavilyKey || ''),
+    serperKey: String(payload?.serperKey || ''),
+  });
+}
+
 export async function resolveLinks(_settings: HubConn, urls: string[]): Promise<{ items: ResolvedLinkPreview[] }> {
   const items: ResolvedLinkPreview[] = [];
   for (const url of urls.slice(0, 3)) {
     let siteName = '';
     try { siteName = new URL(url).hostname; } catch {}
-    try {
-      const res = await httpRequest({ url, headers: { 'User-Agent': 'Mozilla/5.0' }, timeoutMs: 8000 });
-      if (!res.ok) {
-        items.push({ url, finalUrl: url, siteName, kind: 'web', title: url, ok: false, error: `HTTP ${res.status}` });
-        continue;
-      }
-      const titleM = res.text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-      const title = titleM ? titleM[1].replace(/\s+/g, ' ').trim().slice(0, 120) : url;
-      const body = res.text
-        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 2200);
-      items.push({ url, finalUrl: url, siteName, kind: 'article', title, content: body, ok: true });
-    } catch (err) {
-      items.push({ url, finalUrl: url, siteName, kind: 'web', title: url, ok: false, error: err instanceof Error ? err.message : '读取失败' });
-    }
+    const res = await readWebpageDirect(url, { maxChars: 4800 });
+    items.push({
+      url,
+      finalUrl: url,
+      siteName,
+      kind: 'article',
+      title: res.title || url,
+      description: res.description || undefined,
+      content: res.content || undefined,
+      ok: res.ok,
+      error: res.error,
+    });
   }
   return { items };
 }

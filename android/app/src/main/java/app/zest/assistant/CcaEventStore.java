@@ -13,6 +13,8 @@ public final class CcaEventStore {
     private static final String KEY_SHARES = "pending_shares";
     private static final String KEY_ACTIONS = "notification_actions";
     private static final String KEY_HUB_FEED = "hub_feed";
+    private static final String KEY_PENDING_CAPTURE = "pending_screen_capture";
+    private static final String KEY_LEDGER_UNDOS = "pending_ledger_undos";
     private static final int MAX_ITEMS = 50;
 
     private static final Object LOCK = new Object();
@@ -144,6 +146,45 @@ public final class CcaEventStore {
     public static void clearHubFeed(Context ctx) {
         synchronized (LOCK) {
             prefs(ctx).edit().putString(KEY_HUB_FEED, "[]").apply();
+        }
+    }
+
+    public static void setPendingScreenCapture(Context ctx, JSONObject item) {
+        synchronized (LOCK) {
+            prefs(ctx).edit().putString(KEY_PENDING_CAPTURE, item != null ? item.toString() : "").apply();
+        }
+    }
+
+    public static JSONObject consumePendingScreenCapture(Context ctx) {
+        synchronized (LOCK) {
+            SharedPreferences sp = prefs(ctx);
+            String raw = sp.getString(KEY_PENDING_CAPTURE, "");
+            if (raw == null || raw.isEmpty()) return null;
+            sp.edit().remove(KEY_PENDING_CAPTURE).apply();
+            try {
+                return new JSONObject(raw);
+            } catch (JSONException e) {
+                return null;
+            }
+        }
+    }
+
+    public static void addLedgerUndoId(Context ctx, String entryId) {
+        if (entryId == null || entryId.trim().isEmpty()) return;
+        synchronized (LOCK) {
+            SharedPreferences sp = prefs(ctx);
+            JSONArray cur = readArrayLocked(sp, KEY_LEDGER_UNDOS);
+            cur.put(entryId.trim());
+            sp.edit().putString(KEY_LEDGER_UNDOS, cur.toString()).apply();
+        }
+    }
+
+    public static JSONArray consumeLedgerUndoIds(Context ctx) {
+        synchronized (LOCK) {
+            SharedPreferences sp = prefs(ctx);
+            JSONArray items = readArrayLocked(sp, KEY_LEDGER_UNDOS);
+            sp.edit().putString(KEY_LEDGER_UNDOS, "[]").apply();
+            return items;
         }
     }
 }

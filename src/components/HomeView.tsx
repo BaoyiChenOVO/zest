@@ -11,11 +11,13 @@ import type {
   CapturedEvent,
   ChatAttachment,
   ChatMessage,
+  ChatReplyQuote,
   CompanionMood,
   CcaSettings,
   SharedItem,
   TabId,
 } from '../types/cca';
+import { buildFollowUpExcerpt } from '../services/messageActions';
 import { useSmartAutoScroll } from '../hooks/useSmartAutoScroll';
 import { CompanionOrb } from './CompanionOrb';
 import { MusicOrbBar } from './MusicOrbBar';
@@ -36,6 +38,10 @@ interface HomeViewProps {
   onDraftChange: (value: string) => void;
   pendingAttachments: ChatAttachment[];
   onPendingAttachmentsChange: React.Dispatch<React.SetStateAction<ChatAttachment[]>>;
+  onNativePickMedia?: (source: 'camera' | 'gallery' | 'file') => void;
+  quickChips?: string[];
+  onQuickChipClick?: (chip: string) => void;
+  onDismissQuickChips?: () => void;
   taskMode: boolean;
   onTaskModeChange: (v: boolean) => void;
   isStreaming: boolean;
@@ -48,6 +54,16 @@ interface HomeViewProps {
   onAbortStream: () => void;
   onClearMessages: () => void;
   onMarkActionExecuted: (messageId: string, actionKey: string) => void;
+  onRecallMessage?: (messageId: string) => void;
+  onRegenerateMessage?: (assistantMessageId: string) => void;
+  onEditResendMessage?: (
+    userMessageId: string,
+    newText: string,
+    attachments?: ChatAttachment[],
+    replyTo?: ChatReplyQuote
+  ) => void;
+  onMessageMenuOpenChange?: (open: boolean) => void;
+  closeMessageMenuSignal?: number;
   events: CapturedEvent[];
   calendarEvents: CalendarEventItem[];
   pendingShare: SharedItem | null;
@@ -93,6 +109,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onDraftChange,
   pendingAttachments,
   onPendingAttachmentsChange,
+  onNativePickMedia,
+  quickChips,
+  onQuickChipClick,
+  onDismissQuickChips,
   taskMode,
   onTaskModeChange,
   isStreaming,
@@ -105,6 +125,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onAbortStream,
   onClearMessages,
   onMarkActionExecuted,
+  onRecallMessage,
+  onRegenerateMessage,
+  onEditResendMessage,
+  onMessageMenuOpenChange,
+  closeMessageMenuSignal,
   events,
   calendarEvents,
   pendingShare,
@@ -124,10 +149,28 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const setPendingAttachments = onPendingAttachmentsChange;
   const [happyActive, setHappyActive] = useState(false);
   const [whisperIdx, setWhisperIdx] = useState(0);
+  const [replyToQuote, setReplyToQuote] = useState<ChatReplyQuote | null>(null);
+  const [editingMessage, setEditingMessage] = useState<{
+    id: string;
+    excerpt: string;
+    replyTo?: ChatReplyQuote;
+  } | null>(null);
+  const [composerFocusSignal, setComposerFocusSignal] = useState(0);
   const happyTimerRef = useRef<number | null>(null);
   const prevStreamingRef = useRef(isStreaming);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (messages.length === 0) {
+      setReplyToQuote(null);
+      setEditingMessage(null);
+      return;
+    }
+    if (editingMessage && !messages.some((m) => m.id === editingMessage.id)) {
+      setEditingMessage(null);
+    }
+  }, [messages, editingMessage]);
 
   const addSelectedFiles = async (files: FileList | File[]) => {
     const prepared = await prepareAttachmentFiles(files, pendingAttachments.length, onToast);
@@ -209,25 +252,84 @@ export const HomeView: React.FC<HomeViewProps> = ({
     isStreaming,
   });
 
+  const handleFollowUp = (quote: ChatReplyQuote) => {
+    setEditingMessage(null);
+    setReplyToQuote(quote);
+    setComposerFocusSignal((n) => n + 1);
+  };
+
+  const handleStartEdit = (msg: ChatMessage) => {
+    setReplyToQuote(null);
+    setEditingMessage({
+      id: msg.id,
+      excerpt: buildFollowUpExcerpt(msg.content) || (msg.attachments?.length ? '含附件消息' : ''),
+      replyTo: msg.replyTo,
+    });
+    setInput(msg.content);
+    setPendingAttachments(msg.attachments ? [...msg.attachments] : []);
+    setComposerFocusSignal((n) => n + 1);
+  };
+
+  const handleCancelEdit = () => {
+    setEditingMessage(null);
+    setInput('');
+    setPendingAttachments([]);
+  };
+
   const submit = () => {
     const trimmed = input.trim();
     const atts = pendingAttachments;
     if (!trimmed && atts.length === 0) return;
     onMenuOpenChange(false);
+    if (editingMessage) {
+      const targetEdit = editingMessage;
+      setEditingMessage(null);
+      setInput('');
+      setPendingAttachments([]);
+      if (onEditResendMessage) {
+        onEditResendMessage(
+          targetEdit.id,
+          trimmed,
+          atts.length > 0 ? atts : undefined,
+          targetEdit.replyTo
+        );
+      } else {
+        onSendMessage(trimmed, {
+          attachments: atts.length > 0 ? atts : undefined,
+          replyTo: targetEdit.replyTo,
+        });
+      }
+      return;
+    }
     if (taskMode) {
       if (!trimmed) return;
       setInput('');
       setTaskMode(false);
+      setReplyToQuote(null);
       onCreateMission(trimmed);
+      return;
+    }
+    const currentQuote = replyToQuote ?? undefined;
+    if (isStreaming) {
+      onSendMessage(trimmed, {
+        attachments: atts.length > 0 ? atts : undefined,
+        interject: true,
+        replyTo: currentQuote,
+        onConfirmInterject: () => {
+          setInput('');
+          setPendingAttachments([]);
+          setReplyToQuote(null);
+        },
+      });
       return;
     }
     setInput('');
     setPendingAttachments([]);
-    if (isStreaming) {
-      onSendMessage(trimmed, { attachments: atts.length > 0 ? atts : undefined, interject: true });
-      return;
-    }
-    onSendMessage(trimmed, { attachments: atts.length > 0 ? atts : undefined });
+    setReplyToQuote(null);
+    onSendMessage(trimmed, {
+      attachments: atts.length > 0 ? atts : undefined,
+      replyTo: currentQuote,
+    });
   };
 
   const insertLatestContext = (kind: 'calendar' | 'inbox') => {
@@ -258,7 +360,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const placeholder = taskMode
     ? '输入后台任务目标…'
     : isStreaming
-      ? '输入内容可随时插话…'
+      ? '回复中，发送前会询问是否插话…'
       : '发消息给 Zest...';
 
   return (
@@ -371,6 +473,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
               settings={settings}
               onPreviewImage={onPreviewImage}
               onMarkActionExecuted={onMarkActionExecuted}
+              onFollowUp={handleFollowUp}
+              onRecallMessage={onRecallMessage}
+              onRegenerateMessage={onRegenerateMessage}
+              onEditMessage={handleStartEdit}
+              onMenuOpenChange={onMessageMenuOpenChange}
+              closeMenuSignal={closeMessageMenuSignal}
               onToast={onToast}
             />
           </div>
@@ -404,6 +512,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onAddFiles={(files) => {
             void addSelectedFiles(files);
           }}
+          onNativePickMedia={onNativePickMedia}
+          quickChips={quickChips}
+          onQuickChipClick={onQuickChipClick}
+          onDismissQuickChips={onDismissQuickChips}
           onRemoveAttachment={(id) =>
             setPendingAttachments((prev) => prev.filter((item) => item.id !== id))
           }
@@ -422,6 +534,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
           canClear={messages.length > 0}
           clearLabel="清空当前对话"
           onClearMessages={onClearMessages}
+          replyTo={replyToQuote}
+          onClearReplyTo={() => setReplyToQuote(null)}
+          editingMessage={editingMessage}
+          onCancelEdit={handleCancelEdit}
+          focusSignal={composerFocusSignal}
           theme={settings.theme}
         />
       </div>

@@ -238,6 +238,53 @@ public class CcaHubPoller extends BroadcastReceiver {
         return false;
     }
 
+    private static final Pattern PAYMENT_NOISE_PATTERN = Pattern.compile(
+        "立减金|满减券|领红包|领取红包|优惠券|体验金|额度提升|最高可借|借款|贷款|分期优惠|邀请好友|退订|广告|中奖|最后还款日|到期还款日|账单已出"
+    );
+    private static final Pattern PAYMENT_TX_PATTERN = Pattern.compile(
+        "付款金额|支付金额|消费金额|交易金额|收款金额|支付成功|已付款|消费支出|支出|扣款|入账|到账|收款|转入|退款"
+    );
+    private static final Pattern PAYMENT_AMOUNT_PATTERN = Pattern.compile(
+        "(?:[¥￥]|人民币|RMB|CNY|\\d+\\.\\d{2})\\s*\\d*|\\d+(?:\\.\\d{1,2})?\\s*元"
+    );
+
+    /**
+     * Strict whitelist for local-only payment notification capture (never sent to any LLM).
+     * For WeChat (com.tencent.mm), only system pay/receipt notifications pass — NEVER chat messages.
+     */
+    public static boolean matchesPaymentNotification(String pkg, String title, String body) {
+        if (body == null || body.trim().isEmpty()) return false;
+        String safeTitle = title != null ? title.trim() : "";
+        String safeBody = body.trim();
+        String combined = (safeTitle + " " + safeBody).trim();
+        if (OTP_PATTERN.matcher(combined).find()) return false;
+        if (PAYMENT_NOISE_PATTERN.matcher(combined).find()) return false;
+        if (!PAYMENT_AMOUNT_PATTERN.matcher(combined).find()) return false;
+        if (!PAYMENT_TX_PATTERN.matcher(combined).find()) return false;
+
+        if (pkg == null) pkg = "";
+        if ("com.tencent.mm".equals(pkg)) {
+            return safeTitle.contains("微信支付")
+                || safeTitle.contains("微信收款")
+                || safeTitle.contains("服务通知")
+                || safeBody.contains("微信支付")
+                || safeBody.contains("收款到账")
+                || safeBody.contains("付款金额");
+        }
+        if ("com.eg.android.AlipayGphone".equals(pkg) || "com.unionpay".equals(pkg)) {
+            return true;
+        }
+        String lowerPkg = pkg.toLowerCase();
+        boolean isBankPkg = lowerPkg.contains("bank") || lowerPkg.contains("cmb") || lowerPkg.contains("icbc")
+            || lowerPkg.contains("ccb") || lowerPkg.contains("abchina") || lowerPkg.contains("chinamworld")
+            || lowerPkg.contains("spdb") || lowerPkg.contains("cib") || lowerPkg.contains("cebbank")
+            || lowerPkg.contains("cmbc") || lowerPkg.contains("pingan") || lowerPkg.contains("psbc")
+            || lowerPkg.contains("unionpay") || lowerPkg.contains("ecitic");
+        if (isBankPkg) return true;
+
+        return combined.contains("尾号") && (combined.contains("银行") || combined.contains("信用卡") || combined.contains("储蓄卡"));
+    }
+
     private static void forwardCapturedEventBlocking(Context ctx, JSONObject event) {
         SharedPreferences sp = prefs(ctx);
         String title = event.optString("title", "");
