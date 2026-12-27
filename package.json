@@ -1,10 +1,18 @@
 {
   "name": "zest",
   "private": false,
-  "version": "1.0.0",
-  "description": "Zest（小脆橙）— 零部署纯手机个人 AI 助手：预置多厂商 API、本地长期记忆、原生定时主动推送、720p SoM 无障碍代操作、7 大远程生活 MCP 直连与双通道应用内自更新",
+  "version": "1.1.0",
+  "description": "Zest（星柚）— 零部署纯手机个人 AI 助手（Android / Capacitor）：10 大预置模型 BYOK、SQLite FTS5 长期记忆、离线中文 OCR/PDF、本地隐私自动记账、原生定时主动推送、无障碍代操作与远程生活 MCP 直连",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://github.com/BaoyiChenOVO/zest#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BaoyiChenOVO/zest.git"
+  },
+  "bugs": {
+    "url": "https://github.com/BaoyiChenOVO/zest/issues"
+  },
   "keywords": [
     "xiaocuicheng",
     "ai-assistant",
