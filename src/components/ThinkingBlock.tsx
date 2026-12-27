@@ -62,22 +62,6 @@ function extractLatestThoughtHeadline(text: string): string | null {
   return latest;
 }
 
-const GeminiSparkle: React.FC<{ active?: boolean }> = ({ active }) => (
-  <svg
-    width="14"
-    height="14"
-    viewBox="0 0 24 24"
-    fill="none"
-    aria-hidden="true"
-    className={`cca-gemini-sparkle ${active ? 'is-active' : ''}`}
-  >
-    <path
-      d="M12 2C12.35 7.45 16.55 11.65 22 12C16.55 12.35 12.35 16.55 12 22C11.65 16.55 7.45 12.35 2 12C7.45 11.65 11.65 7.45 12 2Z"
-      fill="currentColor"
-    />
-  </svg>
-);
-
 export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
   thinking,
   steps,
@@ -272,7 +256,6 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
       >
         <div className="cca-gemini-trigger is-passive" role="status">
           <span className="cca-gemini-trigger-lead">
-            <GeminiSparkle active={false} />
             <span className="cca-gemini-label">{headerLabel}</span>
           </span>
         </div>
@@ -295,7 +278,6 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
         className="cca-gemini-trigger"
       >
         <span className="cca-gemini-trigger-lead">
-          <GeminiSparkle active={isActivelyThinking} />
           <span className="cca-gemini-label-wrap">
             <span
               key={isActivelyThinking ? liveHeadline : (expanded ? 'hide' : 'show')}

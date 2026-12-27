@@ -2350,23 +2350,6 @@ html[data-theme="dark"] .cca-gemini-think[data-expanded="true"] {
   transform: scale(0.985);
 }
 
-.cca-gemini-sparkle {
-  color: var(--accent);
-  flex-shrink: 0;
-  opacity: 0.72;
-  transition: opacity 180ms var(--ease-out), transform 220ms var(--ease-out);
-}
-
-.cca-gemini-sparkle.is-active {
-  opacity: 1;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .cca-gemini-sparkle.is-active {
-    animation: gemini-sparkle-pulse 2.2s ease-in-out infinite;
-  }
-}
-
 .cca-gemini-trigger-lead {
   display: inline-flex;
   align-items: center;
@@ -2783,11 +2766,6 @@ html[data-theme="dark"] .cca-gemini-think[data-expanded="true"] {
   0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
   70% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 0%, transparent); }
   100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 0%, transparent); }
-}
-
-@keyframes gemini-sparkle-pulse {
-  0%, 100% { transform: scale(1) rotate(0deg); opacity: 0.92; }
-  50% { transform: scale(1.16) rotate(18deg); opacity: 1; }
 }
 
 @keyframes cca-stream-in {
