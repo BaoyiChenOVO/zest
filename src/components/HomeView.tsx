@@ -13,6 +13,7 @@ import type {
   ChatMessage,
   ChatReplyQuote,
   CompanionMood,
+  CcaAction,
   CcaSettings,
   InstalledPlugin,
   SharedItem,
@@ -55,6 +56,8 @@ interface HomeViewProps {
   onAbortStream: () => void;
   onClearMessages: () => void;
   onMarkActionExecuted: (messageId: string, actionKey: string) => void;
+  onRejectAction?: (messageId: string, actionKey: string) => void;
+  onActionExecutedSuccess?: (action: CcaAction) => void;
   onRecallMessage?: (messageId: string) => void;
   onRegenerateMessage?: (assistantMessageId: string) => void;
   onEditResendMessage?: (
@@ -130,6 +133,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onAbortStream,
   onClearMessages,
   onMarkActionExecuted,
+  onRejectAction,
+  onActionExecutedSuccess,
   onRecallMessage,
   onRegenerateMessage,
   onEditResendMessage,
@@ -482,6 +487,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
               settings={settings}
               onPreviewImage={onPreviewImage}
               onMarkActionExecuted={onMarkActionExecuted}
+              onRejectAction={onRejectAction}
+              onActionExecutedSuccess={onActionExecutedSuccess}
               onFollowUp={handleFollowUp}
               onRecallMessage={onRecallMessage}
               onRegenerateMessage={onRegenerateMessage}

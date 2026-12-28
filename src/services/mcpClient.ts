@@ -79,10 +79,16 @@ export const MCP_CONNECTOR_SPECS: McpConnectorSpec[] = [
   },
 ];
 
-const SENSITIVE_TOOL_RE = /create_order|submit|place_order|book|reserve|cancel|pay|call_car|dispatch|hail|buy|checkout|delete|send_order/i;
+const SENSITIVE_TOOL_RE =
+  /create_order|submit|place_order|book|reserve|cancel|pay|call_car|dispatch|hail|buy|checkout|delete|send_order|request_ride|order_taxi|taxi_order|下单|叫车|打车下单|提交订单|预约叫车|取消订单|预订|购票|支付|结算/i;
+
+const READONLY_PREFIX_RE = /^(?:query|search|list|get|estimate|price|status|detail|check)_/i;
 
 export function isSensitiveMcpTool(toolName: string, description = ''): boolean {
-  return SENSITIVE_TOOL_RE.test(`${toolName} ${description}`);
+  const name = String(toolName || '').trim();
+  const isReadOnlyName = READONLY_PREFIX_RE.test(name) && !SENSITIVE_TOOL_RE.test(name);
+  if (isReadOnlyName) return false;
+  return SENSITIVE_TOOL_RE.test(`${name} ${description}`);
 }
 
 export function stripBearerPrefix(val: string): string {

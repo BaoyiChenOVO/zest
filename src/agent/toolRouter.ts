@@ -10,7 +10,7 @@ const PLUGIN_FOLLOWUP_RE =
   /打不开|白屏|报错|点不动|没反应|没保存|还是不行|改一下颜色|换个配色|加个按钮|重做|修一下|再改/;
 
 const DATA_OPS_RE =
-  /提醒|惦记|计划|快递|取件|取餐|日历|日程|闹钟|倒计时|记账|账本|花了多少|消费|早睡|早安|简报|记忆|忘掉|记住|安排|编排|时间轴|日程表|习惯|静音|别提醒|不要提醒|少提醒|重排|自动提醒|顺延|推迟|周报|降频/;
+  /提醒|惦记|计划|快递|取件|取餐|日历|日程|日常|闹钟|倒计时|记账|账本|花了多少|消费|早睡|早安|简报|记忆|忘掉|记住|安排|编排|时间轴|日程表|习惯|静音|别提醒|不要提醒|少提醒|重排|自动提醒|顺延|推迟|周报|降频|打车|叫车|滴滴|网约车|点单|外卖|奶茶|咖啡|瑞幸|美团|饿了么|导航|路线|高德|去哪|怎么去|代操作|买药|购票|订酒店|拉起|网易云|放歌|听歌|音乐|下一首|暂停播放/;
 
 const PLUGIN_MODE_TOOLS = new Set([
   'zest_plugin_plan',
@@ -41,6 +41,8 @@ const CHAT_CORE_TOOLS = new Set([
   'zest_ledger_query',
   'zest_ledger_add',
   'zest_alarm_set',
+  'zest_calendar_create',
+  'zest_agenda_publish',
   'zest_memory_save',
   'zest_agenda_today',
   'zest_proactive_tune',

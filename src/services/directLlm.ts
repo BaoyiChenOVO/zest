@@ -27,6 +27,7 @@ import type {
   ResolvedLinkPreview,
   ShipmentItem,
   ThinkingStep,
+  ToolConfirmDecision,
 } from '../types/cca';
 
 export interface LivePhoneContext {
@@ -56,7 +57,7 @@ export interface StreamCallbacks {
   onFoldInterimToThinking?: (interimText: string) => void;
   onReplaceContent?: (newContent: string) => void;
   onTruncated?: () => void;
-  onConfirmTool?: (confirm: Omit<PendingMcpConfirm, 'resolve'>) => Promise<boolean>;
+  onConfirmTool?: (confirm: Omit<PendingMcpConfirm, 'resolve'>) => Promise<ToolConfirmDecision>;
   onDone: () => void;
   onError: (message: string) => void;
 }
@@ -89,6 +90,7 @@ function buildSystemPrompt(settings: CcaSettings, liveContext?: LivePhoneContext
     '- 调整主动关怀与早晚简报（无须让用户去翻开关菜单，直接改时间/开启/关闭/换城市）: {"type":"proactive_config","morningWeatherTime":"07:30","bedtimeTime":"23:00","lunchEnabled":true,"lunchTime":"12:05","hydrationEnabled":false,"coldFrontEnabled":true,"departureAlertEnabled":true,"briefingEnabled":true,"briefingMorningTime":"08:00","briefingEveningTime":"21:00","quietStart":"23:30","quietEnd":"07:30","weatherCity":"北京","summary":"已改成 7:30 看天气"}（只传需要改的字段）',
     '- 倒计时: {"type":"timer","seconds":600,"message":"煮面"}',
     '- 加日历: {"type":"calendar_create","title":"开会","location":"线上","startIso":"2026-12-27T10:00:00+08:00","endIso":"2026-12-27T11:00:00+08:00"}',
+    '- 写入今日安排总表: {"type":"agenda_publish","items":[{"title":"午睡起床","startTime":"13:10","note":"洗把脸去实验室"}]}',
     '- 锁屏提醒: {"type":"notify","title":"取快递","body":"东门驿站 4-2-108","delayMinutes":30,"urgent":false}',
     '- 主动记下并临近提醒（纯手机原生闹钟执行，同名自动原地更新）: {"type":"remind_track","title":"周五还信用卡","dueAt":"2026-12-30T10:00:00+08:00","leadMinutes":[1440,60],"repeat":"none","category":"bill","note":"留足余额"}',
     '- 修改/完成/删除已有提醒: {"type":"remind_update","id":"rem-xxx","matchTitle":"拿快递","dueAt":"2026-12-27T23:00:00+08:00"} / {"type":"remind_complete","id":"rem-xxx","title":"拿快递"} / {"type":"remind_delete","id":"rem-xxx","title":"拿快递"}',
@@ -114,6 +116,12 @@ function buildSystemPrompt(settings: CcaSettings, liveContext?: LivePhoneContext
     '- 若当前模型不支持函数调用，才退回到在回复末尾附带 `cca-action` 代码块：',
     '  `{"type":"plugin_save","id":"english-slug","name":"插件名","description":"简介","icon":"🍊","placement":"page","permissions":["notify"],"html":"<style>...</style><div>...</div><script>...</script>"}`',
     '- 删除插件兜底: `{"type":"plugin_delete","id":"english-slug"}`',
+    '',
+    '【操作与创建审批卡片（Claw 风格确认）】',
+    '- 以下所有创建与真机动作都会自动弹出带「同意 / 拒绝」按钮（且支持卡片内直接选平台、改参数）的 Claw 风格交互式审批卡片，用户点击同意后才会真正执行：',
+    '  - 闹钟/日常与本地记录：`zest_alarm_set`、`zest_timer_set`、`zest_reminder_upsert`、`zest_agenda_publish`、`zest_calendar_create`、`zest_plan_upsert`、`zest_notify_schedule`、`zest_pickup_add`、`zest_ledger_add`、`zest_proactive_update`、`zest_proactive_tune`',
+    '  - 真机动作与出行：`zest_ride_hail`（打车）、`zest_phone_order`（代点单）、`zest_phone_task`（AI 代操作）、`zest_amap_route`（高德导航）、`zest_deeplink`（拉起应用）、`zest_media_control`（音乐控制）',
+    '- **直接调用对应工具即可弹出审批卡片（若当前模型不支持函数调用，才退回到输出 `cca-action` 代码块），绝不要对用户说“没有审批卡片”，也不要先用纯文字模拟确认模板让用户回复。** 若用户在卡片中点击拒绝，尊重用户决定并简短回应，不要重复调用。',
     '',
     '【内置工具（优先调用！查/改/删全部本地模块）】',
     '- 你拥有完整的本地读写工具：',
@@ -230,6 +238,7 @@ export const VALID_CCA_ACTION_TYPES: ReadonlySet<string> = new Set([
   'plugin_save',
   'plugin_delete',
   'ledger_add',
+  'agenda_publish',
 ]);
 
 const LENGTH_LIMIT_NOTICE_RE = /\n*\s*(?:⚠️?\s*)?This reply is incomplete because it reached the length limit[^\n]*/gi;

@@ -493,6 +493,7 @@ public class CcaPhoneAgentRunner {
         int lastTapNx = -1000;
         int lastTapNy = -1000;
         String prevUiFingerprint = "";
+        String prevScreenshotB64 = "";
         int unchangedStreak = 0;
 
         for (int step = 1; step <= maxSteps; step++) {
@@ -544,8 +545,11 @@ public class CcaPhoneAgentRunner {
                 return;
             }
             JSONArray uiNodes = service.dumpUiNodes(screenW, screenH, 85);
+            int rawNodeCount = uiNodes.length();
+            // Pure pixel mode when accessibility tree is broken/sparse (WebView / Flutter / mini-programs)
+            boolean pixelOnlyMode = rawNodeCount < 4;
             // Fuse on-device Chinese OCR on sparse/canvas/WeChat mini-program screens
-            boolean needOcrFusion = uiNodes.length() < 12 || "com.tencent.mm".equals(curPkg);
+            boolean needOcrFusion = rawNodeCount < 12 || "com.tencent.mm".equals(curPkg);
             String screenshotB64;
             boolean somAnnotated;
             if (needOcrFusion) {
@@ -556,10 +560,11 @@ public class CcaPhoneAgentRunner {
                         ZestOcrHelper.mergeOcrIntoUiNodes(uiNodes, ocr.blocks, 95);
                     }
                 }
-                somAnnotated = shouldDrawSom && uiNodes.length() > 0;
+                // In pure pixel mode, skip noisy SoM boxes so V4.1 Flash sees clean raw pixels
+                somAnnotated = !pixelOnlyMode && shouldDrawSom && uiNodes.length() > 0;
                 screenshotB64 = somAnnotated ? service.captureScreenshotBase64(720, 78, uiNodes) : rawB64;
             } else {
-                somAnnotated = shouldDrawSom && uiNodes.length() > 0;
+                somAnnotated = !pixelOnlyMode && shouldDrawSom && uiNodes.length() > 0;
                 screenshotB64 = service.captureScreenshotBase64(720, 78, somAnnotated ? uiNodes : null);
             }
             overlay.setVisibleBlocking(true);
@@ -588,6 +593,7 @@ public class CcaPhoneAgentRunner {
                 reqBody.put("history", history);
                 reqBody.put("uiNodes", uiNodes);
                 reqBody.put("somAnnotated", somAnnotated);
+                reqBody.put("pixelOnlyMode", pixelOnlyMode);
                 reqBody.put("lastScreenChanged", lastScreenChanged);
                 reqBody.put("unchangedStreak", unchangedStreak);
                 if (advancedModel != null && advancedModel.length() > 0) {
@@ -596,7 +602,13 @@ public class CcaPhoneAgentRunner {
                 if (screenshotB64 != null && !screenshotB64.isEmpty()) {
                     reqBody.put("screenshotBase64", screenshotB64);
                 }
+                if (!prevScreenshotB64.isEmpty() && (!lastScreenChanged || unchangedStreak > 0)) {
+                    reqBody.put("prevScreenshotBase64", prevScreenshotB64);
+                }
             } catch (Exception ignored) {}
+            if (screenshotB64 != null && !screenshotB64.isEmpty()) {
+                prevScreenshotB64 = screenshotB64;
+            }
 
             JSONObject stepResp;
             try {
@@ -695,6 +707,26 @@ public class CcaPhoneAgentRunner {
                                     else service.performAccessibilityClickAt(px, py);
                                 }
                                 appendHistory(history, "tap", nx, ny, sub.optInt("nodeId", -1), sub.optString("targetText", ""), statusText);
+                            } else if ("long_press".equals(sa)) {
+                                int nx = sub.optInt("x", 500);
+                                int ny = sub.optInt("y", 500);
+                                int px = Math.round((nx / 1000f) * screenW);
+                                int py = Math.round((ny / 1000f) * screenH);
+                                String conflict = service.findSensitiveConflictAtPoint(px, py, taskType);
+                                if (conflict != null) {
+                                    finishHandoff(sessionId, "handoff_confirm", "已拦截敏感长按，请亲自确认", "native_batch_guardrail:" + conflict, brand, step, maxSteps, true, true);
+                                    return;
+                                }
+                                service.performLongPressPx(px, py, sub.optLong("durationMs", 750));
+                                appendHistory(history, "long_press", nx, ny, -1, sub.optString("targetText", ""), statusText);
+                            } else if ("clipboard_paste".equals(sa)) {
+                                float px = sub.has("x") ? (sub.optInt("x", 500) / 1000f) * screenW : -1f;
+                                float py = sub.has("y") ? (sub.optInt("y", 120) / 1000f) * screenH : -1f;
+                                service.performClipboardPaste(px, py, sub.optString("text", ""));
+                                appendHistory(history, "clipboard_paste", sub.optInt("x", -1), sub.optInt("y", -1), -1, sub.optString("text", ""), statusText);
+                            } else if ("press_enter".equals(sa)) {
+                                service.performPressEnter();
+                                appendHistory(history, "press_enter", -1, -1, -1, "", statusText);
                             } else if ("input".equals(sa)) {
                                 String text = sub.optString("text", "");
                                 boolean submit = sub.optBoolean("submit", false);
@@ -775,6 +807,76 @@ public class CcaPhoneAgentRunner {
                 lastTapNy = ny;
                 appendHistory(history, action, nx, ny, nodeId, decision.optString("targetText", ""), statusText);
                 if (!waitForUiSettle(beforeFp, 320, 1100)) return;
+            } else if ("long_press".equals(action)) {
+                int nx = decision.optInt("x", 500);
+                int ny = decision.optInt("y", 500);
+                int px = Math.round((nx / 1000f) * screenW);
+                int py = Math.round((ny / 1000f) * screenH);
+                String conflict = service.findSensitiveConflictAtPoint(px, py, taskType);
+                if (conflict != null) {
+                    finishHandoff(sessionId, "handoff_confirm", "已拦截敏感长按，请亲自确认", "native_longpress_guardrail:" + conflict, brand, step, maxSteps, true, true);
+                    return;
+                }
+                String beforeFp = service.getUiFingerprint();
+                boolean nearTop = py < screenH * 0.28f;
+                overlay.setPassthroughBlocking(true, nearTop);
+                try {
+                    service.performLongPressPx(px, py, decision.optLong("durationMs", 750));
+                } finally {
+                    overlay.setPassthroughBlocking(false, nearTop);
+                }
+                lastTapNx = -1000;
+                lastTapNy = -1000;
+                appendHistory(history, action, nx, ny, -1, decision.optString("targetText", ""), statusText);
+                if (!waitForUiSettle(beforeFp, 340, 1000)) return;
+            } else if ("scroll_until_text".equals(action)) {
+                String targetText = decision.optString("text", "");
+                String dir = decision.optString("direction", "down");
+                int maxSwipes = decision.optInt("maxSwipes", 4);
+                String beforeFp = service.getUiFingerprint();
+                overlay.setPassthroughBlocking(true, false);
+                JSONObject sr;
+                try {
+                    sr = service.performScrollUntilText(targetText, dir, maxSwipes, screenW, screenH);
+                } finally {
+                    overlay.setPassthroughBlocking(false, false);
+                }
+                lastTapNx = -1000;
+                lastTapNy = -1000;
+                boolean found = sr != null && sr.optBoolean("found", false);
+                appendHistory(history, action, found ? sr.optInt("x", -1) : -1, found ? sr.optInt("y", -1) : -1, -1,
+                    targetText + (found ? " [已找到]" : " [未找到]"), statusText);
+                if (!waitForUiSettle(beforeFp, 260, 800)) return;
+            } else if ("clipboard_paste".equals(action)) {
+                String text = decision.optString("text", "");
+                float px = decision.has("x") ? (decision.optInt("x", 500) / 1000f) * screenW : -1f;
+                float py = decision.has("y") ? (decision.optInt("y", 120) / 1000f) * screenH : -1f;
+                String beforeFp = service.getUiFingerprint();
+                overlay.setPassthroughBlocking(true, true);
+                try {
+                    service.performClipboardPaste(px, py, text);
+                } finally {
+                    overlay.setPassthroughBlocking(false, true);
+                }
+                lastTapNx = -1000;
+                lastTapNy = -1000;
+                appendHistory(history, action, decision.optInt("x", -1), decision.optInt("y", -1), -1, text, statusText);
+                if (!waitForUiSettle(beforeFp, 280, 900)) return;
+            } else if ("press_enter".equals(action)) {
+                String beforeFp = service.getUiFingerprint();
+                service.performPressEnter();
+                appendHistory(history, action, -1, -1, -1, "", statusText);
+                if (!waitForUiSettle(beforeFp, 420, 1300)) return;
+            } else if ("open_app".equals(action)) {
+                String app = decision.optString("app", "");
+                String openedPkg = service.performOpenApp(app);
+                if (openedPkg != null && !openedPkg.isEmpty()) {
+                    allowedPackages.add(openedPkg);
+                }
+                lastTapNx = -1000;
+                lastTapNy = -1000;
+                appendHistory(history, action, -1, -1, -1, app + (openedPkg != null && !openedPkg.isEmpty() ? " -> " + openedPkg : " [未找到]"), statusText);
+                if (!sleepQuiet(1200)) return;
             } else if ("swipe".equals(action)) {
                 int nx1 = decision.optInt("x", 500);
                 int ny1 = decision.optInt("y", 720);

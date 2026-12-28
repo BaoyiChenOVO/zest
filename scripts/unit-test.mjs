@@ -451,9 +451,15 @@ async function main() {
     const actionsStubForBt = path.join(tmpDir, 'src/services/actions-bt-stub.mjs');
     await fs.writeFile(
       actionsStubForBt,
-      `export function aggregateActivePickups() { return []; }\n`,
+      `export function aggregateActivePickups() { return []; }
+       export async function executeCcaAction(action) {
+         if (globalThis.__executedStubActions) globalThis.__executedStubActions.push(action);
+         return 'ok:' + action.type;
+       }\n`,
       'utf8'
     );
+    const approvalCardsPath = await transpileModule('src/services/approvalCards.ts', tmpDir);
+    const approvalCards = await import(pathToFileURL(approvalCardsPath).href);
     const buildSdkPath = await transpileModule('src/plugins/runtime/sdk.ts', tmpDir);
     const buildSrcdocPath = await transpileModule('src/plugins/runtime/buildSrcdoc.ts', tmpDir, [
       ["'./sdk'", "'./sdk.mjs'"],
@@ -515,6 +521,7 @@ async function main() {
       ["'../plugins/runtime/capabilityBus'", "'../plugins/runtime/capabilityBus.mjs'"],
       ["'../plugins/runtime/telemetry'", "'../plugins/runtime/telemetry.mjs'"],
       ["'./actions'", "'./actions-bt-stub.mjs'"],
+      ["'./approvalCards'", "'./approvalCards.mjs'"],
       ["'./agenda'", "'./agenda.mjs'"],
       ["'./behaviorLog'", "'./behaviorLog.mjs'"],
       ["'./habitMiner'", "'./habitMiner.mjs'"],
@@ -578,7 +585,7 @@ async function main() {
     assert.ok(pluginRouted.length <= 16 && pluginRouted.some((t) => t.toolName === 'zest_plugin_patch'));
     assert.ok(pluginRouted.some((t) => t.toolName === 'zest_plugin_plan'));
     const chatRouted = router.routeToolsForMode('chat', bTools);
-    assert.ok(chatRouted.length <= 14 && !chatRouted.some((t) => t.toolName === 'zest_plugin_save'));
+    assert.ok(chatRouted.length <= 16 && !chatRouted.some((t) => t.toolName === 'zest_plugin_save'));
 
     const tracePath = await transpileModule('src/agent/traceStore.ts', tmpDir);
     const traceMod = await import(pathToFileURL(tracePath).href);
@@ -1083,6 +1090,7 @@ async function main() {
       .replaceAll("'../plugins/runtime/capabilityBus'", "'../plugins/runtime/capabilityBus.mjs'")
       .replaceAll("'../plugins/runtime/telemetry'", "'../plugins/runtime/telemetry.mjs'")
       .replaceAll("'./actions'", "'./actions-bt-stub.mjs'")
+      .replaceAll("'./approvalCards'", "'./approvalCards.mjs'")
       .replaceAll("'./agenda'", "'./agenda.mjs'")
       .replaceAll("'./behaviorLog'", "'./behaviorLog.mjs'")
       .replaceAll("'./habitMiner'", "'./habitMiner.mjs'")
@@ -1103,6 +1111,7 @@ async function main() {
     const mcpClientStub = path.join(tmpDir, 'src/services/mcpClient-stub.mjs');
     await fs.writeFile(mcpClientStub, `export async function callMcpTool() { return { ok: true, text: '' }; }\n`, 'utf8');
     const harnessPath = await transpileModule('src/agent/harness.ts', tmpDir, [
+      ["'../services/approvalCards'", "'../services/approvalCards.mjs'"],
       ["'../services/builtinTools'", "'../services/builtinTools-unified.mjs'"],
       ["'../services/mcpClient'", "'../services/mcpClient-stub.mjs'"],
       ["'./argRepair'", "'./argRepair.mjs'"],
@@ -1688,6 +1697,422 @@ async function main() {
     assert.ok(uTools.some((t) => t.toolName === 'zest_habit_manage'));
     assert.ok(router.routeToolsForMode('chat', uTools).some((t) => t.toolName === 'zest_habit_list'));
     assert.equal(router.classifyAgentMode('帮我把后面顺延15分钟再发周报'), 'data_ops');
+
+    // =========================================================================
+    // Claw-Style Creation Approval Cards (Alarm & Daily Routine Confirmation)
+    // =========================================================================
+    assert.equal(approvalCards.needsCreationApproval('zest_alarm_set'), true);
+    assert.equal(approvalCards.needsCreationApproval('zest_timer_set'), true);
+    assert.equal(approvalCards.needsCreationApproval('zest_calendar_create'), true);
+    assert.equal(approvalCards.needsCreationApproval('zest_reminder_upsert'), true);
+    assert.equal(approvalCards.needsCreationApproval('zest_plan_upsert'), true);
+    assert.equal(approvalCards.needsCreationApproval('zest_notify_schedule'), true);
+    assert.equal(approvalCards.needsCreationApproval('zest_agenda_publish'), true);
+    assert.equal(approvalCards.needsCreationApproval('zest_agenda_publish', { action: 'publish', items: [] }), true);
+    assert.equal(approvalCards.needsCreationApproval('zest_agenda_publish', { action: 'clear' }), false);
+    assert.equal(approvalCards.needsCreationApproval('zest_agenda_publish', { action: 'remove', matchTitle: '午睡' }), false);
+    assert.equal(approvalCards.needsCreationApproval('zest_reminder_list'), false);
+
+    // Card view models
+    const alarmCard = approvalCards.buildApprovalCardFromTool('zest_alarm_set', '系统闹钟', {
+      hour: 13,
+      minute: 10,
+      message: '午睡起床',
+    });
+    assert.equal(alarmCard.kind, 'alarm');
+    assert.equal(alarmCard.heroTime, '13:10');
+    assert.equal(alarmCard.repeatLabel, '仅今天');
+    assert.equal(alarmCard.confirmLabel, '同意创建');
+    assert.equal(alarmCard.allowSession, false);
+    assert.equal(alarmCard.editable, 'alarm');
+
+    const weekdayAlarmCard = approvalCards.buildApprovalCardFromTool('zest_alarm_set', '系统闹钟', {
+      hour: 7,
+      minute: 30,
+      days: [2, 3, 4, 5, 6],
+      message: '早起',
+    });
+    assert.equal(weekdayAlarmCard.repeatLabel, '工作日');
+
+    const remCard = approvalCards.buildApprovalCardFromTool('zest_reminder_upsert', '日常提醒', {
+      title: '喝水',
+      dueAtIso: '2026-12-28T15:00:00+08:00',
+      repeat: 'daily',
+      note: '温水',
+    });
+    assert.equal(remCard.kind, 'reminder');
+    assert.equal(remCard.repeatLabel, '每天');
+    assert.equal(remCard.confirmLabel, '同意创建');
+
+    const agendaCard = approvalCards.buildApprovalCardFromTool('zest_agenda_publish', '今日安排', {
+      items: [
+        { startTime: '13:10', title: '午睡起床', note: '洗脸出门' },
+        { startTime: '14:00', endTime: '16:00', title: '实验室', location: '3号楼' },
+      ],
+    });
+    assert.equal(agendaCard.kind, 'agenda');
+    assert.equal(agendaCard.agendaItems.length, 2);
+    assert.equal(agendaCard.agendaItems[1].time, '14:00-16:00');
+    assert.equal(agendaCard.editable, 'none');
+
+    const calCard = approvalCards.buildApprovalCardFromTool('zest_calendar_create', '系统日历', {
+      title: '组会',
+      startIso: '2026-12-29T10:00:00+08:00',
+      endIso: '2026-12-29T11:00:00+08:00',
+      location: '会议室A',
+    });
+    assert.equal(calCard.kind, 'calendar');
+    assert.equal(calCard.confirmLabel, '同意写入');
+
+    const planCard = approvalCards.buildApprovalCardFromTool('zest_plan_upsert', '近期计划', {
+      title: '写实验报告',
+      timeframe: '本周',
+      priority: 'high',
+    });
+    assert.equal(planCard.kind, 'plan');
+    assert.equal(planCard.urgent, true);
+
+    const timerCard = approvalCards.buildApprovalCardFromTool('zest_timer_set', '系统倒计时', {
+      seconds: 90,
+      message: '煮面',
+    });
+    assert.equal(timerCard.kind, 'timer');
+    assert.equal(timerCard.heroTime, '1 分 30 秒');
+
+    const notifyCard = approvalCards.buildApprovalCardFromTool('zest_notify_schedule', '锁屏提醒', {
+      title: '取快递',
+      body: '驿站',
+      delayMinutes: 20,
+    });
+    assert.equal(notifyCard.kind, 'notify');
+    assert.equal(notifyCard.heroTime, '20 分钟后');
+
+    const mcpCard = approvalCards.buildApprovalCardFromTool('order_coffee', '瑞幸 MCP', { item: '拿铁' }, '准备下单');
+    assert.equal(mcpCard.kind, 'mcp');
+    assert.equal(mcpCard.allowSession, true);
+    assert.equal(mcpCard.confirmLabel, '批准本次');
+
+    // toolCallToCcaAction & applyEditedArgsToAction
+    const alarmAction = approvalCards.toolCallToCcaAction('zest_alarm_set', {
+      hour: 13,
+      minute: 10,
+      message: '午睡起床',
+    });
+    assert.equal(alarmAction.type, 'alarm');
+    assert.equal(approvalCards.buildApprovalCardFromAction(alarmAction).heroTime, '13:10');
+    const editedAlarmAction = approvalCards.applyEditedArgsToAction(alarmAction, {
+      hour: 13,
+      minute: 15,
+      days: [2, 4, 6],
+    });
+    assert.equal(editedAlarmAction.hour, 13);
+    assert.equal(editedAlarmAction.minute, 15);
+    assert.deepEqual(editedAlarmAction.days, [2, 4, 6]);
+
+    // Tool router checks
+    assert.equal(router.classifyAgentMode('帮我创建日常和闹钟'), 'data_ops');
+    const chatRoutedFinal = router.routeToolsForMode('chat', uTools);
+    assert.ok(chatRoutedFinal.some((t) => t.toolName === 'zest_calendar_create'));
+    assert.ok(chatRoutedFinal.some((t) => t.toolName === 'zest_agenda_publish'));
+
+    // Harness integration: edited approval executes edited args; rejection blocks execution
+    const bridgeModForApproval = await import(pathToFileURL(path.join(tmpDir, 'src/bridge/ccaBridge.mjs')).href);
+    const alarmCalls = [];
+    bridgeModForApproval.ccaBridge.setAlarm = async (opts) => {
+      alarmCalls.push(opts);
+      return { ok: true, skippedUi: true };
+    };
+
+    const confirmCalls = [];
+    let turnNumAlarm = 0;
+    const alarmToolResults = [];
+    await harnessMod.runAgentHarness({
+      cfg: { providerId: 'mock', providerName: 'mock', baseUrl: '', apiKey: '', model: 'mock', supportsTools: true },
+      recentMessages: [],
+      lastUserText: '帮我设个 13:10 午睡起床闹钟',
+      apiMessages: [{ role: 'user', content: '帮我设个 13:10 午睡起床闹钟' }],
+      allTools: uTools,
+      builtinToolCtx: zeroHubBtCtx,
+      abortedRef: { value: false },
+      stripLengthLimitNotice: (t) => ({ text: t, hadNotice: false }),
+      flushSplitter: () => {},
+      callbacks: {
+        onDelta: () => {},
+        onConfirmTool: async (req) => {
+          confirmCalls.push(req);
+          return { approved: true, editedArgs: { hour: 13, minute: 15, message: '午睡起床' } };
+        },
+        onDone: () => {},
+        onError: (e) => { throw new Error(e); },
+      },
+      runSingleTurn: async ({ apiMessages }) => {
+        turnNumAlarm += 1;
+        if (turnNumAlarm === 1) {
+          return {
+            content: '',
+            toolCalls: [{ index: 0, id: 'c-alarm-1', name: 'zest_alarm_set', arguments: JSON.stringify({ hour: 13, minute: 10, message: '午睡起床' }) }],
+            finishReason: 'tool_calls',
+          };
+        }
+        alarmToolResults.push(...apiMessages.filter((m) => m.role === 'tool'));
+        return { content: '好啦，已按 13:15 创建闹钟', toolCalls: [], finishReason: 'stop' };
+      },
+    });
+    assert.equal(confirmCalls.length, 1);
+    assert.equal(confirmCalls[0].confirmMode, 'creation');
+    assert.equal(alarmCalls.length, 1);
+    assert.equal(alarmCalls[0].hour, 13);
+    assert.equal(alarmCalls[0].minute, 15, 'must execute edited 13:15 instead of original 13:10');
+
+    // Rejection test for reminder
+    const remBeforeReject = (await hubUnified.fetchReminders(zeroHubSettings)).items.length;
+    let turnNumRem = 0;
+    const rejectToolResults = [];
+    await harnessMod.runAgentHarness({
+      cfg: { providerId: 'mock', providerName: 'mock', baseUrl: '', apiKey: '', model: 'mock', supportsTools: true },
+      recentMessages: [],
+      lastUserText: '每天晚上10点提醒我拉伸',
+      apiMessages: [{ role: 'user', content: '每天晚上10点提醒我拉伸' }],
+      allTools: uTools,
+      builtinToolCtx: zeroHubBtCtx,
+      abortedRef: { value: false },
+      stripLengthLimitNotice: (t) => ({ text: t, hadNotice: false }),
+      flushSplitter: () => {},
+      callbacks: {
+        onDelta: () => {},
+        onConfirmTool: async (req) => {
+          assert.equal(req.confirmMode, 'creation');
+          return { approved: false };
+        },
+        onDone: () => {},
+        onError: (e) => { throw new Error(e); },
+      },
+      runSingleTurn: async ({ apiMessages }) => {
+        turnNumRem += 1;
+        if (turnNumRem === 1) {
+          return {
+            content: '',
+            toolCalls: [{ index: 0, id: 'c-rem-1', name: 'zest_reminder_upsert', arguments: JSON.stringify({ title: '睡前拉伸', dueAtIso: '2026-12-28T22:00:00+08:00', repeat: 'daily' }) }],
+            finishReason: 'tool_calls',
+          };
+        }
+        rejectToolResults.push(...apiMessages.filter((m) => m.role === 'tool'));
+        return { content: '好哒，那就不建啦', toolCalls: [], finishReason: 'stop' };
+      },
+    });
+    const remAfterReject = (await hubUnified.fetchReminders(zeroHubSettings)).items.length;
+    assert.equal(remAfterReject, remBeforeReject, 'rejected reminder must not be created');
+    assert.ok(rejectToolResults.some((m) => String(m.content).includes('拒绝')));
+
+    // DeepSeek CU-style native phone agent checks
+    const engineJava = await fs.readFile(path.join(root, 'android/app/src/main/java/app/zest/assistant/DirectPhoneAgentEngine.java'), 'utf8');
+    const a11yJava = await fs.readFile(path.join(root, 'android/app/src/main/java/app/zest/assistant/CcaAccessibilityService.java'), 'utf8');
+    const runnerJava = await fs.readFile(path.join(root, 'android/app/src/main/java/app/zest/assistant/CcaPhoneAgentRunner.java'), 'utf8');
+    for (const sym of ['buildCuTools', 'parseToolCalls', 'prevScreenshotBase64', 'pixelOnlyMode', 'long_press', 'scroll_until_text', 'clipboard_paste', 'press_enter', 'open_app']) {
+      assert.ok(engineJava.includes(sym), `DirectPhoneAgentEngine must include ${sym}`);
+    }
+    for (const fn of ['performLongPressPx', 'performPressEnter', 'performClipboardPaste', 'performOpenApp', 'performScrollUntilText']) {
+      assert.ok(a11yJava.includes(fn), `CcaAccessibilityService must include ${fn}`);
+    }
+    assert.ok(runnerJava.includes('pixelOnlyMode') && runnerJava.includes('prevScreenshotBase64') && runnerJava.includes('allowedPackages.add(openedPkg)'));
+
+    // =========================================================================
+    // Expanded Claw Approval Cards: Ride, Order, Task, Route, Deeplink, Media, Pickup, Ledger, Proactive
+    // =========================================================================
+    for (const toolName of [
+      'zest_ride_hail',
+      'zest_phone_order',
+      'zest_phone_task',
+      'zest_amap_route',
+      'zest_deeplink',
+      'zest_media_control',
+      'zest_pickup_add',
+      'zest_ledger_add',
+      'zest_proactive_update',
+      'zest_proactive_tune',
+    ]) {
+      assert.equal(approvalCards.needsCreationApproval(toolName), true, `${toolName} must require approval`);
+    }
+
+    // View models & action round-trips
+    const rideCard = approvalCards.buildApprovalCardFromTool('zest_ride_hail', '打车出行', {
+      destination: '虹桥火车站',
+      origin: '望京SOHO',
+      rideType: '快车',
+    });
+    assert.equal(rideCard.kind, 'ride');
+    assert.equal(rideCard.headline, '虹桥火车站');
+    assert.equal(rideCard.editable, 'ride');
+    const rideAction = approvalCards.toolCallToCcaAction('zest_ride_hail', { destination: '虹桥火车站' });
+    const editedRide = approvalCards.applyEditedArgsToAction(rideAction, {
+      platform: 'amap_taxi',
+      mode: 'deeplink',
+    });
+    assert.equal(editedRide.platform, 'amap_taxi');
+    assert.equal(editedRide.provider, 'amap');
+    assert.equal(editedRide.mode, 'deeplink');
+
+    const orderCard = approvalCards.buildApprovalCardFromTool('zest_phone_order', 'AI 代点单', {
+      brand: '瑞幸咖啡',
+      item: '生椰拿铁',
+      store: '西铁营店',
+      specs: '少冰',
+    });
+    assert.equal(orderCard.kind, 'order');
+    assert.equal(orderCard.confirmLabel, '同意代点单');
+    assert.equal(approvalCards.toolCallToCcaAction('zest_phone_order', { brand: '瑞幸', item: '拿铁' }).type, 'phone_order');
+
+    const taskCard = approvalCards.buildApprovalCardFromTool('zest_phone_task', 'AI 代操作', {
+      goal: '买布洛芬',
+      appName: '美团',
+    });
+    assert.equal(taskCard.kind, 'phone_task');
+    assert.equal(approvalCards.toolCallToCcaAction('zest_phone_task', { goal: '买布洛芬' }).type, 'phone_task');
+
+    const routeCard = approvalCards.buildApprovalCardFromTool('zest_amap_route', '高德导航', {
+      destination: '国贸',
+      mode: 'transit',
+    });
+    assert.equal(routeCard.kind, 'route');
+    assert.equal(routeCard.repeatLabel, '公交地铁');
+    assert.equal(approvalCards.toolCallToCcaAction('zest_amap_route', { destination: '国贸', mode: 'transit' }).type, 'amap_route');
+
+    const deepCard = approvalCards.buildApprovalCardFromTool('zest_deeplink', '拉起应用', {
+      label: '打开美团',
+      url: 'imeituan://home',
+    });
+    assert.equal(deepCard.kind, 'deeplink');
+    assert.equal(approvalCards.toolCallToCcaAction('zest_deeplink', { label: '打开美团', url: 'imeituan://home' }).type, 'deeplink');
+
+    const mediaCard = approvalCards.buildApprovalCardFromTool('zest_media_control', '音乐控制', {
+      action: 'open_netease',
+      query: '晴天',
+    });
+    assert.equal(mediaCard.kind, 'media');
+    assert.equal(mediaCard.headline, '打开网易云搜索');
+    assert.equal(approvalCards.toolCallToCcaAction('zest_media_control', { action: 'open_netease', query: '晴天' }).type, 'media_control');
+
+    const pickupCard = approvalCards.buildApprovalCardFromTool('zest_pickup_add', '取件 / 快递', {
+      kind: 'parcel',
+      pickupCode: '4-2-108',
+      station: '东门驿站',
+      label: '耳机',
+    });
+    assert.equal(pickupCard.kind, 'pickup');
+    assert.equal(pickupCard.heroTime, '4-2-108');
+    assert.equal(approvalCards.toolCallToCcaAction('zest_pickup_add', { pickupCode: '4-2-108' }).type, 'pickup_add');
+
+    const ledgerCard = approvalCards.buildApprovalCardFromTool('zest_ledger_add', '本地记账', {
+      direction: 'expense',
+      amount: 19.9,
+      merchant: '瑞幸咖啡',
+      category: '餐饮',
+    });
+    assert.equal(ledgerCard.kind, 'ledger');
+    assert.equal(ledgerCard.heroTime, '-¥19.90');
+    assert.equal(approvalCards.toolCallToCcaAction('zest_ledger_add', { amount: 19.9, merchant: '瑞幸' }).type, 'ledger_add');
+
+    const proactiveCard = approvalCards.buildApprovalCardFromTool('zest_proactive_update', '主动关怀', {
+      morningWeatherTime: '07:30',
+      hydrationEnabled: false,
+    });
+    assert.equal(proactiveCard.kind, 'proactive');
+    assert.ok(proactiveCard.fields.some((f) => f.label === '早安天气时间' && f.value === '07:30'));
+    assert.equal(approvalCards.toolCallToCcaAction('zest_proactive_update', { weatherCity: '上海' }).type, 'proactive_config');
+
+    // Sensitive MCP detection (English + Chinese + read-only prefix guard)
+    assert.equal(mcp.isSensitiveMcpTool('order_taxi', '打车'), true);
+    assert.equal(mcp.isSensitiveMcpTool('ride_book', '叫车下单'), true);
+    assert.equal(mcp.isSensitiveMcpTool('query_ride_price', '查询叫车预估价'), false);
+    assert.equal(mcp.isSensitiveMcpTool('estimate_taxi', '预估打车费用'), false);
+
+    // Router checks for ride/order/nav/media
+    assert.equal(router.classifyAgentMode('帮我打车去虹桥火车站'), 'data_ops');
+    assert.equal(router.classifyAgentMode('今天北京冷不冷'), 'chat');
+    const dataOpsPhoneRouted = router.routeToolsForMode('data_ops', uTools);
+    for (const toolName of [
+      'zest_ride_hail',
+      'zest_phone_order',
+      'zest_phone_task',
+      'zest_amap_route',
+      'zest_deeplink',
+      'zest_media_control',
+    ]) {
+      assert.ok(dataOpsPhoneRouted.some((t) => t.toolName === toolName), `data_ops must include ${toolName}`);
+    }
+
+    // Harness integration test: ride_hail edited platform/mode executes edited args; reject blocks execution
+    globalThis.__executedStubActions = [];
+    let turnNumRide = 0;
+    await harnessMod.runAgentHarness({
+      cfg: { providerId: 'mock', providerName: 'mock', baseUrl: '', apiKey: '', model: 'mock', supportsTools: true },
+      recentMessages: [],
+      lastUserText: '帮我打车去虹桥火车站',
+      apiMessages: [{ role: 'user', content: '帮我打车去虹桥火车站' }],
+      allTools: uTools,
+      builtinToolCtx: zeroHubBtCtx,
+      abortedRef: { value: false },
+      stripLengthLimitNotice: (t) => ({ text: t, hadNotice: false }),
+      flushSplitter: () => {},
+      callbacks: {
+        onDelta: () => {},
+        onConfirmTool: async (req) => {
+          assert.equal(req.confirmMode, 'creation');
+          assert.equal(req.toolName, 'zest_ride_hail');
+          return { approved: true, editedArgs: { destination: '虹桥火车站', platform: 'amap_taxi', mode: 'agent' } };
+        },
+        onDone: () => {},
+        onError: (e) => { throw new Error(e); },
+      },
+      runSingleTurn: async () => {
+        turnNumRide += 1;
+        if (turnNumRide === 1) {
+          return {
+            content: '',
+            toolCalls: [{ index: 0, id: 'c-ride-1', name: 'zest_ride_hail', arguments: JSON.stringify({ destination: '虹桥火车站' }) }],
+            finishReason: 'tool_calls',
+          };
+        }
+        return { content: '好哒，已用高德打车启动代叫车', toolCalls: [], finishReason: 'stop' };
+      },
+    });
+    assert.equal(globalThis.__executedStubActions.length, 1);
+    assert.equal(globalThis.__executedStubActions[0].type, 'ride_hail');
+    assert.equal(globalThis.__executedStubActions[0].platform, 'amap_taxi');
+    assert.equal(globalThis.__executedStubActions[0].mode, 'agent');
+
+    globalThis.__executedStubActions = [];
+    let turnNumRideReject = 0;
+    await harnessMod.runAgentHarness({
+      cfg: { providerId: 'mock', providerName: 'mock', baseUrl: '', apiKey: '', model: 'mock', supportsTools: true },
+      recentMessages: [],
+      lastUserText: '帮我打车去虹桥火车站',
+      apiMessages: [{ role: 'user', content: '帮我打车去虹桥火车站' }],
+      allTools: uTools,
+      builtinToolCtx: zeroHubBtCtx,
+      abortedRef: { value: false },
+      stripLengthLimitNotice: (t) => ({ text: t, hadNotice: false }),
+      flushSplitter: () => {},
+      callbacks: {
+        onDelta: () => {},
+        onConfirmTool: async () => ({ approved: false }),
+        onDone: () => {},
+        onError: (e) => { throw new Error(e); },
+      },
+      runSingleTurn: async () => {
+        turnNumRideReject += 1;
+        if (turnNumRideReject === 1) {
+          return {
+            content: '',
+            toolCalls: [{ index: 0, id: 'c-ride-2', name: 'zest_ride_hail', arguments: JSON.stringify({ destination: '虹桥火车站' }) }],
+            finishReason: 'tool_calls',
+          };
+        }
+        return { content: '好的，已取消叫车', toolCalls: [], finishReason: 'stop' };
+      },
+    });
+    assert.equal(globalThis.__executedStubActions.length, 0, 'rejected ride_hail must not execute');
+    delete globalThis.__executedStubActions;
 
     console.log('ALL_UNIT_TESTS_PASSED');
   } finally {

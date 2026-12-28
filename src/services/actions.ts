@@ -1,6 +1,9 @@
 import { ccaBridge } from '../bridge/ccaBridge';
 import { resolveAdvancedPhoneLlm, resolveNormalVisionLlm } from '../data/providers';
+import { dispatchBusEvent } from '../plugins/runtime/capabilityBus';
+import { publishAgenda } from './agenda';
 import { addLedgerEntry } from './ledger';
+import { runProactivePlanner } from './proactiveRunner';
 import {
   deleteMemoryFactFromNative,
   forgetMemoryFact,
@@ -324,6 +327,19 @@ export function describeCcaAction(action: CcaAction): {
         title: `记一笔 · ${action.merchant || action.category || '账单'}`,
         detail: `${sign}¥${Number(action.amount || 0).toFixed(2)} · ${action.category || '自动分类'}${action.note ? ` · ${action.note}` : ''}`,
         buttonLabel: '记账',
+      };
+    }
+    case 'agenda_publish': {
+      const items = Array.isArray(action.items) ? action.items : [];
+      const preview = items
+        .slice(0, 2)
+        .map((it) => [it.startTime, it.title].filter(Boolean).join(' '))
+        .filter(Boolean)
+        .join(' · ');
+      return {
+        title: `今日安排（${items.length} 项）`,
+        detail: preview ? `${preview}${items.length > 2 ? ' 等' : ''}` : '加入今日安排并自动排期提醒',
+        buttonLabel: '加入今日安排',
       };
     }
     case 'plugin_delete': {
@@ -849,6 +865,20 @@ export async function executeCcaAction(
       if (!res.ok || !res.entry) return '记账失败：金额需大于 0';
       const sign = res.entry.direction === 'income' ? '+' : '-';
       return `已记一笔：${res.entry.merchant}（${res.entry.category}）${sign}¥${res.entry.amount.toFixed(2)}`;
+    }
+    case 'agenda_publish': {
+      const items = Array.isArray(action.items) ? action.items : [];
+      if (items.length === 0) throw new Error('今日安排条目不能为空');
+      const res = publishAgenda('chat', items, {
+        source: 'chat',
+        label: '聊天安排',
+        replace: Boolean(action.replace),
+      });
+      dispatchBusEvent('agenda.changed', { bucket: 'chat', action: 'publish' }, 'user');
+      if (settings) {
+        await runProactivePlanner(settings, { force: true, reason: 'chat_publish' }).catch(() => {});
+      }
+      return `已加入今日安排（${res.accepted} 项），并自动排好提醒`;
     }
     case 'plugin_delete': {
       await deleteRemotePlugin({ hubUrl: '', token: '' }, action.id);

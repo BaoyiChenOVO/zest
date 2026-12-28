@@ -15,7 +15,8 @@ import type {
   ProactiveCategory,
   ReminderRepeat,
 } from '../types/cca';
-import { aggregateActivePickups } from './actions';
+import { aggregateActivePickups, executeCcaAction } from './actions';
+import { toolCallToCcaAction } from './approvalCards';
 import { readWebpageDirect } from './connectors/linkReader';
 import { webSearchDirect, type WebSearchConfig, type WebSearchFreshness, type WebSearchProvider } from './connectors/webSearch';
 import {
@@ -118,6 +119,12 @@ export const BUILTIN_PLUGIN_DELETE_TOOL = 'zest_plugin_delete';
 export const BUILTIN_PLUGIN_DATA_GET_TOOL = 'zest_plugin_data_get';
 export const BUILTIN_PLUGIN_DATA_SET_TOOL = 'zest_plugin_data_set';
 export const BUILTIN_PLUGIN_INSPECT_TOOL = 'zest_plugin_inspect';
+export const BUILTIN_RIDE_HAIL_TOOL = 'zest_ride_hail';
+export const BUILTIN_PHONE_ORDER_TOOL = 'zest_phone_order';
+export const BUILTIN_PHONE_TASK_TOOL = 'zest_phone_task';
+export const BUILTIN_AMAP_ROUTE_TOOL = 'zest_amap_route';
+export const BUILTIN_DEEPLINK_TOOL = 'zest_deeplink';
+export const BUILTIN_MEDIA_CONTROL_TOOL = 'zest_media_control';
 
 // Keep low-risk auto-approval policy unchanged as requested by user
 const LOW_RISK_PLUGIN_PERMS = new Set<CCAPermission>(['assistant', 'notify', 'reminders', 'agenda']);
@@ -247,6 +254,12 @@ export function describeBuiltinToolStep(toolName: string, args: Record<string, u
     case BUILTIN_PLUGIN_DATA_GET_TOOL: return '正在读取插件存储数据';
     case BUILTIN_PLUGIN_DATA_SET_TOOL: return '正在写入插件存储数据';
     case BUILTIN_PLUGIN_INSPECT_TOOL: return '正在无头沙箱真数据渲染检查';
+    case BUILTIN_RIDE_HAIL_TOOL: return '正在准备打车卡片';
+    case BUILTIN_PHONE_ORDER_TOOL: return '正在准备代点单卡片';
+    case BUILTIN_PHONE_TASK_TOOL: return '正在准备 AI 代操作卡片';
+    case BUILTIN_AMAP_ROUTE_TOOL: return '正在准备高德导航卡片';
+    case BUILTIN_DEEPLINK_TOOL: return '正在准备拉起应用卡片';
+    case BUILTIN_MEDIA_CONTROL_TOOL: return '正在准备音乐控制卡片';
     default: return `正在调用 ${toolName}`;
   }
 }
@@ -333,7 +346,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_REMINDER_UPSERT_TOOL,
       '近期惦记',
       'local-reminders',
-      '新建或原地修改「近期惦记」提醒。修改已有提醒时间/内容时必须传 id 或 matchTitle，会直接原地更新并同步手机原生闹钟，不会产生重复条！',
+      '新建或原地修改「近期惦记」提醒。修改已有提醒时间/内容时必须传 id 或 matchTitle，会直接原地更新并同步手机原生闹钟，不会产生重复条！调用后会自动弹出审批确认卡片，经用户点击同意后再保存并同步手机原生闹钟。',
       {
         type: 'object',
         properties: {
@@ -393,7 +406,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_PLAN_UPSERT_TOOL,
       '近期计划',
       'local-plans',
-      '新增或按 id/matchTitle 原地修改「近期计划」。',
+      '弹出审批确认卡片，经用户同意后新增或按 id/matchTitle 原地修改「近期计划」。',
       {
         type: 'object',
         properties: {
@@ -445,7 +458,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_PICKUP_ADD_TOOL,
       '快递取件',
       'local-pickups',
-      '添加一条取件码、取餐码或快递运单到「取件/取餐/快递」。',
+      '弹出审批确认卡片，经用户同意后添加一条取件码、取餐码或快递运单到「取件/取餐/快递」。',
       {
         type: 'object',
         properties: {
@@ -490,7 +503,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_CALENDAR_CREATE_TOOL,
       '系统日历',
       'local-calendar',
-      '在手机系统日历中写入一条日程。',
+      '弹出审批确认卡片，经用户点击「同意写入」后在手机系统日历中写入一条日程。',
       {
         type: 'object',
         properties: {
@@ -507,7 +520,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_ALARM_SET_TOOL,
       '系统闹钟',
       'local-alarm',
-      '立即在手机上创建一个系统闹钟（静默后台创建）。',
+      '弹出审批确认卡片，经用户点击「同意创建」后在手机上创建一个系统闹钟。',
       {
         type: 'object',
         properties: {
@@ -523,7 +536,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_TIMER_SET_TOOL,
       '系统倒计时',
       'local-timer',
-      '启动系统倒计时。',
+      '弹出审批确认卡片，经用户点击「同意开始」后启动系统倒计时。',
       {
         type: 'object',
         properties: {
@@ -537,7 +550,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_NOTIFY_SCHEDULE_TOOL,
       '锁屏提醒',
       'local-notify',
-      '发送一条立即或延迟锁屏通知提醒。',
+      '弹出审批确认卡片，经用户同意后发送一条立即或延迟锁屏通知提醒。',
       {
         type: 'object',
         properties: {
@@ -547,6 +560,133 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
           urgent: { type: 'boolean' },
         },
         required: ['title', 'body'],
+      }
+    ),
+    // --- Real-World Phone Actions (Approval Card Gated) ---
+    mkTool(
+      BUILTIN_RIDE_HAIL_TOOL,
+      '打车出行',
+      'local-ride-hail',
+      '弹出 Claw 风格审批确认卡片（可选滴滴/高德/美团/T3/曹操/微信滴滴，支持 AI 代叫车或直接拉起），经用户点击同意后再执行，呼叫前交回用户确认。',
+      {
+        type: 'object',
+        properties: {
+          destination: { type: 'string', description: '目的地名称' },
+          origin: { type: 'string', description: '出发地（可选）' },
+          rideType: { type: 'string', description: '车型，如 快车/特惠/专车（可选）' },
+          provider: { type: 'string', enum: ['didi', 'amap'] },
+          platform: {
+            type: 'string',
+            enum: ['didi', 'amap_taxi', 'meituan_taxi', 't3', 'caocao', 'wechat_didi'],
+          },
+          mode: { type: 'string', enum: ['agent', 'deeplink'], description: '默认 agent（AI 代叫车）' },
+          dlat: { type: 'number' },
+          dlon: { type: 'number' },
+          label: { type: 'string' },
+          detail: { type: 'string' },
+        },
+        required: ['destination'],
+      }
+    ),
+    mkTool(
+      BUILTIN_PHONE_ORDER_TOOL,
+      'AI 代点单',
+      'local-phone-order',
+      '弹出 Claw 风格审批确认卡片（可选淘宝闪购/美团/美团外卖/饿了么/品牌App/微信小程序），经用户点击同意后开始无障碍代点单，结算页交回用户付款。',
+      {
+        type: 'object',
+        properties: {
+          brand: { type: 'string', description: '品牌名，如 瑞幸咖啡/霸王茶姬' },
+          item: { type: 'string', description: '商品名称' },
+          store: { type: 'string', description: '门店（可选）' },
+          specs: { type: 'string', description: '规格要求，如 热、少甜（可选）' },
+          channel: {
+            type: 'string',
+            enum: ['auto', 'app', 'delivery', 'taobao_flash', 'wechat_miniprogram'],
+          },
+          platform: {
+            type: 'string',
+            enum: ['meituan', 'meituan_waimai', 'taobao_flash', 'eleme', 'brand_app', 'wechat_miniprogram'],
+          },
+          label: { type: 'string' },
+          detail: { type: 'string' },
+        },
+        required: ['brand', 'item'],
+      }
+    ),
+    mkTool(
+      BUILTIN_PHONE_TASK_TOOL,
+      'AI 代操作',
+      'local-phone-task',
+      '弹出 Claw 风格审批确认卡片（购票/买药/订酒店/购物等通用手机代操作），经用户点击同意后启动，关键确认与付款前交回用户。',
+      {
+        type: 'object',
+        properties: {
+          goal: { type: 'string', description: '要完成的任务目标' },
+          appName: { type: 'string', description: '目标应用名（可选）' },
+          platform: {
+            type: 'string',
+            enum: ['meituan', 'taobao', 'jd', 'ctrip', '12306', 'dianping', 'amap', 'wechat_miniprogram'],
+          },
+          label: { type: 'string' },
+          detail: { type: 'string' },
+        },
+        required: ['goal'],
+      }
+    ),
+    mkTool(
+      BUILTIN_AMAP_ROUTE_TOOL,
+      '高德导航',
+      'local-amap-route',
+      '弹出 Claw 风格审批确认卡片（可选驾车/公交地铁/步行/骑行），经用户点击同意后拉起高德地图导航。',
+      {
+        type: 'object',
+        properties: {
+          destination: { type: 'string', description: '目的地' },
+          origin: { type: 'string', description: '出发地（可选）' },
+          mode: { type: 'string', enum: ['driving', 'transit', 'walking', 'bicycling'] },
+          dlat: { type: 'number' },
+          dlon: { type: 'number' },
+          slat: { type: 'number' },
+          slon: { type: 'number' },
+          label: { type: 'string' },
+          detail: { type: 'string' },
+        },
+        required: ['destination'],
+      }
+    ),
+    mkTool(
+      BUILTIN_DEEPLINK_TOOL,
+      '拉起应用',
+      'local-deeplink',
+      '弹出 Claw 风格审批确认卡片，经用户点击同意后打开目标 App 或网页兜底链接。',
+      {
+        type: 'object',
+        properties: {
+          label: { type: 'string', description: '卡片展示名称，如 打开美团' },
+          url: { type: 'string', description: 'App deep link 或 URL' },
+          fallbackUrl: { type: 'string', description: '未安装客户端时的网页兜底链接' },
+        },
+        required: ['label', 'url'],
+      }
+    ),
+    mkTool(
+      BUILTIN_MEDIA_CONTROL_TOOL,
+      '音乐控制',
+      'local-media-control',
+      '弹出 Claw 风格审批确认卡片，经用户点击同意后执行网易云音乐搜索或播放控制。',
+      {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['play', 'pause', 'toggle', 'next', 'previous', 'open_netease'],
+          },
+          query: { type: 'string', description: 'open_netease 时的搜索关键词（可选）' },
+          label: { type: 'string' },
+          detail: { type: 'string' },
+        },
+        required: ['action'],
       }
     ),
     // --- Ledger (本地账本) ---
@@ -571,7 +711,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_LEDGER_ADD_TOOL,
       '本地账本',
       'local-ledger',
-      '在本地账本记一笔支出或收入。',
+      '弹出审批确认卡片，经用户同意后在本地账本记一笔支出或收入。',
       {
         type: 'object',
         properties: {
@@ -608,7 +748,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_PROACTIVE_UPDATE_TOOL,
       '主动关怀',
       'local-proactive',
-      '更新主动关怀与早晚简报设置（只传需要改的字段，立即生效）。',
+      '弹出审批确认卡片，经用户同意后更新主动关怀与早晚简报设置（只传需要改的字段）。',
       {
         type: 'object',
         properties: {
@@ -654,7 +794,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_AGENDA_PUBLISH_TOOL,
       '今日安排总表',
       'local-agenda',
-      '把用户聊到的明确时间安排/一日编排写入统一「今日安排」总表，并立即自动排好提前锁屏提醒。也支持按标题移除或清空聊天来源的安排。',
+      '把用户聊到的明确时间安排/一日编排写入统一「今日安排」总表，并立即自动排好提前锁屏提醒。也支持按标题移除或清空聊天来源的安排。publish 时会自动弹出审批确认卡片，经用户点击「同意创建」后再写入总表并排期提醒。',
       {
         type: 'object',
         properties: {
@@ -686,7 +826,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_PROACTIVE_TUNE_TOOL,
       '主动提醒策略',
       'local-proactive',
-      '用自然语言调整主动自动提醒策略：开关、每小时/每天上限、合并窗口、默认/出门提前量、静音某类关键词、取消静音、LLM 文案开关、免打扰时段，并立即重排。',
+      '用自然语言调整主动自动提醒策略：开关、每小时/每天上限、合并窗口、默认/出门提前量、静音某类关键词、取消静音、LLM 文案开关、免打扰时段。调用后会自动弹出审批确认卡片，经用户同意后应用并立即重排。',
       {
         type: 'object',
         properties: {
@@ -1941,6 +2081,30 @@ export async function executeBuiltinTool(
       ok: check.ok,
       text: statusLine + formatRenderSummaryForLlm(check),
     };
+  }
+
+  // --- Real-World Phone Actions ---
+  if (
+    def.toolName === BUILTIN_RIDE_HAIL_TOOL ||
+    def.toolName === BUILTIN_PHONE_ORDER_TOOL ||
+    def.toolName === BUILTIN_PHONE_TASK_TOOL ||
+    def.toolName === BUILTIN_AMAP_ROUTE_TOOL ||
+    def.toolName === BUILTIN_DEEPLINK_TOOL ||
+    def.toolName === BUILTIN_MEDIA_CONTROL_TOOL
+  ) {
+    const action = toolCallToCcaAction(def.toolName, args);
+    if (!action) {
+      return { ok: false, text: `参数错误：无法构造 ${def.toolName} 动作。` };
+    }
+    try {
+      const msg = await executeCcaAction(action, ctx.settings);
+      return { ok: true, text: msg };
+    } catch (err) {
+      return {
+        ok: false,
+        text: err instanceof Error ? err.message : `执行 ${def.toolName} 失败`,
+      };
+    }
   }
 
   return { ok: false, text: `未知内置工具：${def.toolName}` };

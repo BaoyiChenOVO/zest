@@ -3414,3 +3414,63 @@ html[data-theme="dark"] .cca-msg-select-backdrop {
     animation: none;
   }
 }
+
+/* Claw-style native <dialog> approval card */
+dialog.cca-approval-dialog {
+  margin: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  width: min(368px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 48px);
+  overflow: visible;
+  color: inherit;
+}
+
+dialog.cca-approval-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.cca-approval-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(15, 23, 42, 0.44);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+dialog.cca-approval-dialog[open] .cca-approval-card {
+  animation: cca-approval-card-in 240ms var(--ease-spring-fallback) both;
+  animation-timing-function: var(--ease-spring);
+}
+
+.cca-approval-card {
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 26px;
+  box-shadow: var(--shadow-float), 0 24px 60px rgba(15, 23, 42, 0.22);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+}
+
+@keyframes cca-approval-card-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.cca-approval-dialog[open] .cca-approval-card {
+    animation: none;
+  }
+}

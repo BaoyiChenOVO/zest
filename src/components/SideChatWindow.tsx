@@ -16,6 +16,7 @@ import type {
   ChatMessage,
   ChatReplyQuote,
   CompanionMood,
+  CcaAction,
   CcaSettings,
   InstalledPlugin,
   SideChatThread,
@@ -53,6 +54,8 @@ interface SideChatWindowProps {
   ) => void;
   onAbortStream: (sideId: string) => void;
   onMarkActionExecuted: (sideId: string, msgId: string, actionKey: string) => void;
+  onRejectAction?: (sideId: string, msgId: string, actionKey: string) => void;
+  onActionExecutedSuccess?: (action: CcaAction) => void;
   onRecallMessage?: (sideId: string, messageId: string) => void;
   onRegenerateMessage?: (sideId: string, assistantMessageId: string) => void;
   onEditResendMessage?: (
@@ -92,6 +95,8 @@ interface SideChatBodyProps {
   onAbortStream: (sideId: string) => void;
   onClearMessages: (sideId: string) => void;
   onMarkActionExecuted: (sideId: string, msgId: string, actionKey: string) => void;
+  onRejectAction?: (sideId: string, msgId: string, actionKey: string) => void;
+  onActionExecutedSuccess?: (action: CcaAction) => void;
   onRecallMessage?: (sideId: string, messageId: string) => void;
   onRegenerateMessage?: (sideId: string, assistantMessageId: string) => void;
   onEditResendMessage?: (
@@ -128,6 +133,8 @@ const SideChatBody: React.FC<SideChatBodyProps> = ({
   onAbortStream,
   onClearMessages,
   onMarkActionExecuted,
+  onRejectAction,
+  onActionExecutedSuccess,
   onRecallMessage,
   onRegenerateMessage,
   onEditResendMessage,
@@ -386,6 +393,12 @@ const SideChatBody: React.FC<SideChatBodyProps> = ({
               onMarkActionExecuted={(msgId, actionKey) =>
                 onMarkActionExecuted(sideChat.id, msgId, actionKey)
               }
+              onRejectAction={
+                onRejectAction
+                  ? (msgId, actionKey) => onRejectAction(sideChat.id, msgId, actionKey)
+                  : undefined
+              }
+              onActionExecutedSuccess={onActionExecutedSuccess}
               onFollowUp={handleFollowUp}
               onRecallMessage={
                 onRecallMessage ? (msgId) => onRecallMessage(sideChat.id, msgId) : undefined
@@ -476,6 +489,8 @@ export const SideChatWindow: React.FC<SideChatWindowProps> = ({
   onSendMessage,
   onAbortStream,
   onMarkActionExecuted,
+  onRejectAction,
+  onActionExecutedSuccess,
   onRecallMessage,
   onRegenerateMessage,
   onEditResendMessage,
@@ -705,6 +720,8 @@ export const SideChatWindow: React.FC<SideChatWindowProps> = ({
           onAbortStream={onAbortStream}
           onClearMessages={onClearMessages}
           onMarkActionExecuted={onMarkActionExecuted}
+          onRejectAction={onRejectAction}
+          onActionExecutedSuccess={onActionExecutedSuccess}
           onRecallMessage={onRecallMessage}
           onRegenerateMessage={onRegenerateMessage}
           onEditResendMessage={onEditResendMessage}

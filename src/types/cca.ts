@@ -285,6 +285,21 @@ export type CcaAction =
       occurredAt?: number | string;
     }
   | {
+      type: 'agenda_publish';
+      items: Array<{
+        title: string;
+        startTime: string;
+        endTime?: string;
+        location?: string;
+        bring?: string[];
+        note?: string;
+        kind?: 'event' | 'deadline' | 'task';
+        priority?: 'normal' | 'high';
+        leadMinutes?: number;
+      }>;
+      replace?: boolean;
+    }
+  | {
       type: 'plugin_delete';
       id: string;
     };
@@ -409,13 +424,27 @@ export interface McpToolDefinition {
   entryHeaders?: Record<string, string>;
 }
 
+export type ToolConfirmDecision =
+  | boolean
+  | {
+      approved: boolean;
+      editedArgs?: Record<string, unknown>;
+    };
+
 export interface PendingMcpConfirm {
   id: string;
   toolName: string;
   serverName: string;
   args: Record<string, unknown>;
   reason: string;
-  resolve: (approved: boolean) => void;
+  confirmMode?: 'creation' | 'mcp';
+  actionContext?: {
+    sideId: string | null;
+    messageId: string;
+    actionIndex: number;
+    action: CcaAction;
+  };
+  resolve: (decision: ToolConfirmDecision, scope?: 'once' | 'session') => void;
 }
 
 export type PhoneTaskType = 'food_order' | 'ride_hail' | 'general';
@@ -742,6 +771,7 @@ export interface ChatMessage {
   links?: ResolvedLinkPreview[];
   actions?: CcaAction[];
   executedActionKeys?: string[];
+  rejectedActionKeys?: string[];
   replyTo?: ChatReplyQuote;
 }
 

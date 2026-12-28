@@ -1,7 +1,7 @@
 {
   "name": "zest",
   "private": false,
-  "version": "1.2.3",
+  "version": "1.2.5",
   "description": "Zest（星柚）— 零部署纯手机个人 AI 助手（Android / Capacitor）：10 大预置模型 BYOK、SQLite FTS5 长期记忆、离线中文 OCR/PDF、本地隐私自动记账、原生定时主动推送、无障碍代操作与远程生活 MCP 直连",
   "type": "module",
   "license": "MIT",

@@ -7,7 +7,7 @@
 无需电脑 · 无需服务器 · 装上 APK，填一个 API Key，30 秒拥有会记事、能识屏、会主动关心、还能帮你记账与操作手机的随身 AI 搭档。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-v1.1.1-blue.svg)](https://github.com/BaoyiChenOVO/zest/releases)
+[![Version](https://img.shields.io/badge/version-v1.2.5-blue.svg)](https://github.com/BaoyiChenOVO/zest/releases)
 [![Platform](https://img.shields.io/badge/Android-Capacitor%207-3DDC84.svg?logo=android&logoColor=white)](https://capacitorjs.com/)
 [![PWA](https://img.shields.io/badge/iOS%20Safari-PWA-000000.svg?logo=safari&logoColor=white)](https://baoyichenovo.github.io/zest/)
 [![Stack](https://img.shields.io/badge/React%2019-TypeScript%205.8-61DAFB.svg?logo=react&logoColor=black)](https://react.dev/)
@@ -35,7 +35,7 @@
 - **数据本地优先**：记忆、账本、对话摘要、API Key 均保存在手机本地（SQLite + FTS5 / LocalStorage），敏感数据不经第三方托管。
 - **开源友好**：采用 [MIT License](./LICENSE)，支持自定义构建、私有 `.env.local` 预填与 GitHub Releases 应用内自更新。
 
-## 核心特性（v1.1.1）
+## 核心特性（v1.2.5）
 
 ### 1. 10 大预置模型厂商（BYOK）
 - 内置 **DeepSeek**、**通义千问（百炼）**、**智谱 GLM（含 AutoGLM）**、**火山方舟（豆包 / UI-TARS）**、**Kimi（Moonshot）**、**硅基流动 SiliconFlow**、**OpenAI**、**Google Gemini**、**OpenRouter**，以及 **自定义 OpenAI 兼容接口**（Ollama、vLLM、LM Studio 或任意中转站）。

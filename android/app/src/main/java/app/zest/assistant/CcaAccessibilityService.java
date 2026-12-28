@@ -5,6 +5,9 @@ import android.accessibilityservice.GestureDescription;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -1120,6 +1123,197 @@ public class CcaAccessibilityService extends AccessibilityService {
             .addStroke(stroke)
             .build();
         return dispatchGestureBlocking(gesture, 1500);
+    }
+
+    public boolean performLongPressPx(float px, float py, long durationMs) {
+        Path path = new Path();
+        path.moveTo(Math.max(1f, px), Math.max(1f, py));
+        long dur = Math.max(550L, Math.min(2000L, durationMs));
+        GestureDescription.StrokeDescription stroke =
+            new GestureDescription.StrokeDescription(path, 0, dur);
+        GestureDescription gesture = new GestureDescription.Builder()
+            .addStroke(stroke)
+            .build();
+        return dispatchGestureBlocking(gesture, dur + 1500);
+    }
+
+    public boolean performPressEnter() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        AccessibilityNodeInfo target = null;
+        try {
+            target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (target == null) target = findFirstVisibleEditable(root, 0);
+            if (target == null) return false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                return target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
+            }
+            return false;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (target != null && target != root) recycleNodeCompat(target);
+            recycleNodeCompat(root);
+        }
+    }
+
+    public boolean performClipboardPaste(float px, float py, String text) {
+        if (text != null && !text.isEmpty()) {
+            setClipboardTextBlocking(text);
+        }
+        if (px >= 0f && py >= 0f) {
+            performTapPx(px, py);
+            try { Thread.sleep(160); } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        AccessibilityNodeInfo target = null;
+        try {
+            target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (target == null && px >= 0f && py >= 0f) {
+                target = findEditableAtPoint(root, Math.round(px), Math.round(py), 0);
+            }
+            if (target == null) target = findFirstVisibleEditable(root, 0);
+            if (target == null) return false;
+            try { target.performAction(AccessibilityNodeInfo.ACTION_FOCUS); } catch (Exception ignored) {}
+            return target.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (target != null && target != root) recycleNodeCompat(target);
+            recycleNodeCompat(root);
+        }
+    }
+
+    /**
+     * Launch an app by package name or visible launcher label substring.
+     * Returns the launched package name, or empty string if not found.
+     */
+    public String performOpenApp(String pkgOrName) {
+        String q = pkgOrName != null ? pkgOrName.trim() : "";
+        if (q.isEmpty()) return "";
+        try {
+            PackageManager pm = getPackageManager();
+            Intent direct = pm.getLaunchIntentForPackage(q);
+            if (direct != null) {
+                direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(direct);
+                return q;
+            }
+            String qLower = q.toLowerCase();
+            Intent query = new Intent(Intent.ACTION_MAIN);
+            query.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> apps = pm.queryIntentActivities(query, 0);
+            String bestPkg = "";
+            for (ResolveInfo ri : apps) {
+                if (ri.activityInfo == null) continue;
+                String pkg = ri.activityInfo.packageName;
+                CharSequence lblCs = ri.loadLabel(pm);
+                String lbl = lblCs != null ? lblCs.toString().trim().toLowerCase() : "";
+                if (lbl.equals(qLower)) {
+                    bestPkg = pkg;
+                    break;
+                }
+                if (bestPkg.isEmpty() && (lbl.contains(qLower) || qLower.contains(lbl) && lbl.length() >= 2)) {
+                    bestPkg = pkg;
+                }
+            }
+            if (!bestPkg.isEmpty()) {
+                Intent launch = pm.getLaunchIntentForPackage(bestPkg);
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(launch);
+                    return bestPkg;
+                }
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
+
+    /**
+     * Scroll up/down until targetText appears in the accessibility tree (or maxSwipes reached).
+     * Returns JSON { found, x, y, matchedText, swipes }.
+     */
+    public JSONObject performScrollUntilText(String targetText, String direction, int maxSwipes, int screenW, int screenH) {
+        JSONObject out = new JSONObject();
+        String q = targetText != null ? targetText.trim().toLowerCase() : "";
+        boolean scrollDown = !"up".equalsIgnoreCase(direction);
+        int limit = Math.max(1, Math.min(8, maxSwipes));
+        try {
+            if (q.isEmpty()) {
+                out.put("found", false);
+                out.put("swipes", 0);
+                return out;
+            }
+            for (int i = 0; i <= limit; i++) {
+                JSONObject hit = findVisibleNodeByText(q, screenW, screenH);
+                if (hit != null) {
+                    hit.put("found", true);
+                    hit.put("swipes", i);
+                    return hit;
+                }
+                if (i == limit) break;
+                float y1 = scrollDown ? screenH * 0.76f : screenH * 0.28f;
+                float y2 = scrollDown ? screenH * 0.28f : screenH * 0.76f;
+                performSwipePx(screenW * 0.5f, y1, screenW * 0.5f, y2, 340);
+                try { Thread.sleep(420); } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            out.put("found", false);
+            out.put("swipes", limit);
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private JSONObject findVisibleNodeByText(String qLower, int screenW, int screenH) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return null;
+        try {
+            return findNodeByTextRec(root, qLower, Math.max(1, screenW), Math.max(1, screenH), 0);
+        } finally {
+            recycleNodeCompat(root);
+        }
+    }
+
+    private JSONObject findNodeByTextRec(AccessibilityNodeInfo node, String qLower, int screenW, int screenH, int depth) {
+        if (node == null || depth > 22) return null;
+        if (node.isVisibleToUser()) {
+            CharSequence t = node.getText();
+            CharSequence d = node.getContentDescription();
+            String combined = ((t != null ? t.toString() : "") + " " + (d != null ? d.toString() : "")).trim();
+            if (!combined.isEmpty() && combined.toLowerCase().contains(qLower)) {
+                Rect r = new Rect();
+                node.getBoundsInScreen(r);
+                if (r.width() > 4 && r.height() > 4) {
+                    JSONObject hit = new JSONObject();
+                    try {
+                        int nx = Math.max(0, Math.min(1000, Math.round((r.centerX() / (float) screenW) * 1000f)));
+                        int ny = Math.max(0, Math.min(1000, Math.round((r.centerY() / (float) screenH) * 1000f)));
+                        hit.put("x", nx);
+                        hit.put("y", ny);
+                        hit.put("matchedText", combined.length() > 48 ? combined.substring(0, 48) : combined);
+                    } catch (Exception ignored) {}
+                    return hit;
+                }
+            }
+        }
+        int count = node.getChildCount();
+        for (int i = 0; i < count; i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) continue;
+            try {
+                JSONObject hit = findNodeByTextRec(child, qLower, screenW, screenH, depth + 1);
+                if (hit != null) return hit;
+            } finally {
+                recycleNodeCompat(child);
+            }
+        }
+        return null;
     }
 
     public boolean performSwipePx(float x1, float y1, float x2, float y2, long durationMs) {

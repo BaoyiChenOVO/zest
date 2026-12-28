@@ -1,3 +1,4 @@
+import { buildApprovalCardFromTool, needsCreationApproval } from '../services/approvalCards';
 import { describeBuiltinToolStep, executeBuiltinTool, isBuiltinTool, type BuiltinToolExecContext } from '../services/builtinTools';
 import { callMcpTool } from '../services/mcpClient';
 import type {
@@ -6,6 +7,7 @@ import type {
   McpToolDefinition,
   PendingMcpConfirm,
   ThinkingStep,
+  ToolConfirmDecision,
 } from '../types/cca';
 import { parseToolCallArgs } from './argRepair';
 import { classifyAgentMode, PLUGIN_BUILDER_SKILL_PROMPT, routeToolsForMode, type AgentMode } from './toolRouter';
@@ -33,7 +35,7 @@ export interface HarnessCallbacks {
   onFoldInterimToThinking?: (interimText: string) => void;
   onReplaceContent?: (newContent: string) => void;
   onTruncated?: () => void;
-  onConfirmTool?: (confirm: Omit<PendingMcpConfirm, 'resolve'>) => Promise<boolean>;
+  onConfirmTool?: (confirm: Omit<PendingMcpConfirm, 'resolve'>) => Promise<ToolConfirmDecision>;
   onDone: () => void;
   onError: (message: string) => void;
 }
@@ -408,38 +410,66 @@ export async function runAgentHarness(opts: HarnessRunOptions): Promise<void> {
         startedAt: stepStart,
       });
 
+      const isCreationConfirm = isBuiltin && needsCreationApproval(def.toolName, args);
       let approved = true;
-      if (def.sensitive && callbacks.onConfirmTool) {
-        approved = await callbacks.onConfirmTool({
+      let effectiveArgs = args;
+      if ((def.sensitive || isCreationConfirm) && callbacks.onConfirmTool) {
+        const previewCard = isCreationConfirm
+          ? buildApprovalCardFromTool(def.toolName, def.serverName, args)
+          : null;
+        if (previewCard) {
+          callbacks.onStep?.({
+            id: stepId,
+            kind: 'tool',
+            label: `等待你确认：${previewCard.categoryLabel}`,
+            detail: previewCard.heroTime ? `${previewCard.heroTime} · ${previewCard.headline}` : previewCard.headline,
+            status: 'running',
+            startedAt: stepStart,
+          });
+        }
+        const decision = await callbacks.onConfirmTool({
           id: stepId,
           toolName: def.toolName,
           serverName: def.serverName,
           args,
-          reason: `${def.serverName} 即将执行下单/叫车/预订或取消等敏感操作，请确认后继续`,
+          confirmMode: isCreationConfirm ? 'creation' : 'mcp',
+          reason: isCreationConfirm
+            ? `请确认是否创建这条${previewCard?.categoryLabel || def.serverName}`
+            : `${def.serverName} 即将执行下单/叫车/预订或取消等敏感操作，请确认后继续`,
         });
+        if (typeof decision === 'boolean') {
+          approved = decision;
+        } else {
+          approved = Boolean(decision?.approved);
+          if (decision?.editedArgs) {
+            effectiveArgs = decision.editedArgs;
+          }
+        }
       }
 
       if (!approved) {
         callbacks.onStep?.({
           id: stepId,
           kind: 'tool',
-          label: `已取消 ${def.serverName}`,
+          label: isCreationConfirm ? '已拒绝创建' : `已取消 ${def.serverName}`,
           status: 'done',
           startedAt: stepStart,
           endedAt: Date.now(),
         });
-        pushTrace('tool_result', `用户取消 ${def.toolName}`);
+        pushTrace('tool_result', isCreationConfirm ? `用户拒绝创建 ${def.toolName}` : `用户取消 ${def.toolName}`);
         apiMessages.push({
           role: 'tool',
           tool_call_id: callId,
-          content: '用户已取消本次操作，请不要再重复调用，友好告知用户即可。',
+          content: isCreationConfirm
+            ? '用户已在审批卡片中拒绝本次创建操作，未执行创建。请尊重用户选择，友好简短回应，切勿重复调用该工具。'
+            : '用户已取消本次操作，请不要再重复调用，友好告知用户即可。',
         });
         continue;
       }
 
       const toolRes = isBuiltin
-        ? await executeBuiltinTool(def, args, builtinToolCtx || { connectors: [] })
-        : await callMcpTool(def, args);
+        ? await executeBuiltinTool(def, effectiveArgs, builtinToolCtx || { connectors: [] })
+        : await callMcpTool(def, effectiveArgs);
 
       let resultText = toolRes.text;
       if (!toolRes.ok) {

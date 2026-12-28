@@ -62,6 +62,7 @@ import {
   fetchApprovals,
   fetchBriefings,
   fetchConnectorContext,
+  createApproval,
   fetchConnectors,
   fetchInbox,
   fetchLatestApp,
@@ -77,8 +78,6 @@ import {
   markPickupCollectedHub,
   postPhoneEvent,
   refreshShipments,
-  registerApprovalUiListener,
-  requestSentinelApproval,
   resolveApproval,
   resolveLinks,
   rollbackLocalPluginSync,
@@ -104,6 +103,12 @@ import { loadAutoRemindConfig, saveAutoRemindConfig } from './services/proactive
 import { runProactivePlanner } from './services/proactiveRunner';
 import { runWeeklyReportIfDue } from './services/weeklyReport';
 import { executeCcaAction, extractUrlsFromText, isWeChatEvent, matchesKeywords } from './services/actions';
+import {
+  actionToToolLikeArgs,
+  applyEditedArgsToAction,
+  isCreationApprovalAction,
+  toolCallToCcaAction,
+} from './services/approvalCards';
 import { useClawPlugins } from './plugins/useClawPlugins';
 import { subscribeBusEvent } from './plugins/runtime/capabilityBus';
 import { PluginFrame, type HostPushEvent } from './plugins/runtime/PluginFrame';
@@ -149,6 +154,7 @@ import type {
   SideChatThread,
   TabId,
   ThinkingStep,
+  ToolConfirmDecision,
   UpdateProgressEvent,
 } from './types/cca';
 import { HomeView, type SendMessageOptions } from './components/HomeView';
@@ -163,6 +169,7 @@ import { ModelPickerSheet } from './components/ModelPickerSheet';
 import { CompanionOrb } from './components/CompanionOrb';
 import { FloatingCompanion } from './components/FloatingCompanion';
 import { SideChatWindow } from './components/SideChatWindow';
+import { ApprovalCardModal } from './components/ApprovalCardModal';
 
 function loadJson<T>(key: string, fallback: T): T {
   try {
@@ -368,6 +375,17 @@ export function App() {
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [pendingMcpConfirm, setPendingMcpConfirm] = useState<PendingMcpConfirm | null>(null);
+  const pendingMcpConfirmRef = useRef<PendingMcpConfirm | null>(null);
+  pendingMcpConfirmRef.current = pendingMcpConfirm;
+  const pendingActionQueueRef = useRef<
+    Array<{
+      sideId: string | null;
+      messageId: string;
+      actionIndex: number;
+      action: CcaAction;
+    }>
+  >([]);
+  const openNextQueuedActionApprovalRef = useRef<() => void>(() => {});
   const [pendingInterject, setPendingInterject] = useState<{
     text: string;
     attachments?: ChatAttachment[];
@@ -487,6 +505,7 @@ export function App() {
   const lastBackAtRef = useRef(0);
   const backStateRef = useRef({
     lightboxOpen: false,
+    approvalModalOpen: false,
     messageMenuOpen: false,
     pluginMenuOpen: false,
     composerMenuOpen: false,
@@ -500,6 +519,7 @@ export function App() {
   });
   backStateRef.current = {
     lightboxOpen: Boolean(lightboxImage),
+    approvalModalOpen: Boolean(pendingMcpConfirm),
     messageMenuOpen,
     pluginMenuOpen,
     composerMenuOpen,
@@ -1483,8 +1503,11 @@ export function App() {
 
     let cancelled = false;
     let innerAbort: (() => void) | null = null;
+    let activeConfirmCancel: (() => void) | null = null;
     const myAbort = () => {
       cancelled = true;
+      activeConfirmCancel?.();
+      activeConfirmCancel = null;
       innerAbort?.();
     };
     activeStreamsRef.current.set(threadKey, {
@@ -1545,6 +1568,8 @@ export function App() {
       let lastActionProgressLen = -1;
       let lastActionClosed = false;
       const savedPluginCards: CcaAction[] = [];
+      const decidedCreationCards: Array<{ action: CcaAction; approved: boolean }> = [];
+      let hadCreationToolAttempt = false;
 
       const finalUserMsg: ChatMessage = uploadedAttachments
         ? { ...userMsg, attachments: uploadedAttachments }
@@ -1605,8 +1630,9 @@ export function App() {
             );
           },
           onConfirmTool: async (req) => {
+            const isCreation = req.confirmMode === 'creation';
             const sessionKey = `${req.serverName}:${req.toolName}`;
-            if (isSessionApproved(sessionKey)) {
+            if (!isCreation && isSessionApproved(sessionKey)) {
               upsertStep({
                 id: req.id,
                 kind: 'tool',
@@ -1616,40 +1642,51 @@ export function App() {
               });
               return true;
             }
-            registerApprovalUiListener((id) => {
-              void refreshApprovals();
-              if (!id) setPendingMcpConfirm(null);
+            const { item } = await createApproval(settingsRef.current, {
+              source: 'sentinel',
+              actionType: isCreation ? 'exec' : 'purchase',
+              title: isCreation ? `创建${req.serverName}` : `调用 ${req.serverName}`,
+              target: sessionKey,
+              summary: `${req.toolName} · ${req.reason || (isCreation ? '等待用户确认创建' : '敏感操作需确认')}`,
+              details: JSON.stringify(req.args, null, 2),
+              risk: isCreation ? 'medium' : 'high',
             });
-            const promise = requestSentinelApproval(
-              settingsRef.current,
-              {
-                source: 'sentinel',
-                actionType: 'purchase',
-                title: `调用 ${req.serverName}`,
-                target: sessionKey,
-                summary: `${req.toolName} · ${req.reason || '敏感操作需确认'}`,
-                details: JSON.stringify(req.args, null, 2),
-                risk: 'high',
-              },
-              sessionKey
-            );
-            void refreshApprovals().then(() => {
-              fetchApprovals(settingsRef.current).then((res) => {
-                const hit = res.pending[0];
-                if (hit) {
-                  setPendingMcpConfirm({
-                    ...req,
-                    id: hit.id,
-                    resolve: (ok) => {
-                      void resolveApproval(settingsRef.current, hit.id, ok ? 'approved' : 'denied', 'once').then(() => refreshApprovals());
-                    },
-                  });
-                }
-              }).catch(() => {});
-            });
-            const result = await promise;
             void refreshApprovals();
-            return result.approved;
+            const decision = await new Promise<ToolConfirmDecision>((resolve) => {
+              let settled = false;
+              const finish = (res: ToolConfirmDecision, scope?: 'once' | 'session') => {
+                if (settled) return;
+                settled = true;
+                activeConfirmCancel = null;
+                setPendingMcpConfirm((prev) => (prev?.id === item.id ? null : prev));
+                const approvedFlag = typeof res === 'boolean' ? res : Boolean(res?.approved);
+                void resolveApproval(
+                  settingsRef.current,
+                  item.id,
+                  approvedFlag ? 'approved' : 'denied',
+                  scope || 'once'
+                ).then(() => refreshApprovals());
+                resolve(res);
+              };
+              activeConfirmCancel = () => finish(false, 'once');
+              setPendingMcpConfirm({
+                ...req,
+                id: item.id,
+                resolve: finish,
+              });
+            });
+            void refreshApprovals();
+            if (isCreation) {
+              hadCreationToolAttempt = true;
+              const approvedFlag = typeof decision === 'boolean' ? decision : Boolean(decision?.approved);
+              const editedArgs =
+                typeof decision === 'object' && decision?.editedArgs ? decision.editedArgs : req.args;
+              const cardAction = toolCallToCcaAction(req.toolName, editedArgs);
+              if (cardAction) {
+                decidedCreationCards.push({ action: cardAction, approved: approvedFlag });
+              }
+            }
+            return decision;
           },
           onDelta: (chunk) => {
             if (cancelled) return;
@@ -1714,7 +1751,15 @@ export function App() {
             if (cancelled) return;
             const doneAt = Date.now();
             const { cleanText, actions: parsedActions } = parseCcaActions(acc);
-            const actions: CcaAction[] = [...parsedActions];
+            const actions: CcaAction[] = [];
+            for (const act of parsedActions) {
+              const dupInToolCards = decidedCreationCards.some(
+                (dc) => dc.action.type === act.type
+              );
+              if (!dupInToolCards) {
+                actions.push(act);
+              }
+            }
             for (const card of savedPluginCards) {
               if (
                 card.type === 'plugin_save' &&
@@ -1724,22 +1769,42 @@ export function App() {
               }
             }
             const autoExecuted: string[] = [];
-            let hasTrackAction = false;
-            let hasPlanAction = false;
-            let hasPickupAction = false;
+            const autoRejected: string[] = [];
+            for (const dc of decidedCreationCards) {
+              const idxStr = String(actions.length);
+              actions.push(dc.action);
+              if (dc.approved) autoExecuted.push(idxStr);
+              else autoRejected.push(idxStr);
+            }
+            let hasTrackAction = hadCreationToolAttempt;
+            let hasPlanAction = hadCreationToolAttempt;
+            let hasPickupAction = hadCreationToolAttempt;
+            const pendingCreationQueueItems: Array<{
+              sideId: string | null;
+              messageId: string;
+              actionIndex: number;
+              action: CcaAction;
+            }> = [];
             actions.forEach((act, idx) => {
-              if (act.type === 'remind_track') {
+              const idxKey = String(idx);
+              if (autoExecuted.includes(idxKey) || autoRejected.includes(idxKey)) {
+                return;
+              }
+              if (isCreationApprovalAction(act)) {
                 hasTrackAction = true;
-                autoExecuted.push(String(idx));
-                executeCcaAction(act, settingsRef.current)
-                  .then((msg) => {
-                    refreshReminders();
-                    showToast(msg);
-                  })
-                  .catch(() => {});
-              } else if (act.type === 'remind_update' || act.type === 'remind_complete' || act.type === 'remind_delete') {
+                hasPlanAction = true;
+                hasPickupAction = true;
+                pendingCreationQueueItems.push({
+                  sideId: sideId ?? null,
+                  messageId: assistantId,
+                  actionIndex: idx,
+                  action: act,
+                });
+                return;
+              }
+              if (act.type === 'remind_update' || act.type === 'remind_complete' || act.type === 'remind_delete') {
                 hasTrackAction = true;
-                autoExecuted.push(String(idx));
+                autoExecuted.push(idxKey);
                 executeCcaAction(act, settingsRef.current)
                   .then((msg) => {
                     refreshReminders();
@@ -1750,7 +1815,7 @@ export function App() {
                   });
               } else if (act.type === 'plan_update' || act.type === 'plan_delete') {
                 hasPlanAction = true;
-                autoExecuted.push(String(idx));
+                autoExecuted.push(idxKey);
                 executeCcaAction(act, settingsRef.current)
                   .then((msg) => {
                     refreshPlans();
@@ -1761,7 +1826,7 @@ export function App() {
                   });
               } else if (act.type === 'pickup_collect') {
                 hasPickupAction = true;
-                autoExecuted.push(String(idx));
+                autoExecuted.push(idxKey);
                 executeCcaAction(act, settingsRef.current)
                   .then((msg) => {
                     const keys: string[] = [];
@@ -1775,45 +1840,9 @@ export function App() {
                     showToast(msg);
                   })
                   .catch(() => {});
-              } else if (act.type === 'ledger_add') {
-                autoExecuted.push(String(idx));
-                executeCcaAction(act, settingsRef.current)
-                  .then((msg) => {
-                    setLedgerRefreshSignal((n) => n + 1);
-                    showToast(msg);
-                  })
-                  .catch(() => {});
-              } else if (act.type === 'plan_add') {
-                hasPlanAction = true;
-                autoExecuted.push(String(idx));
-                executeCcaAction(act, settingsRef.current)
-                  .then((msg) => {
-                    refreshPlans();
-                    showToast(msg);
-                  })
-                  .catch(() => {
-                    const t = (act.title || '').trim();
-                    if (!t) return;
-                    const nowTs = Date.now();
-                    setPlans((prev) => [
-                      {
-                        id: `plan-local-${nowTs}-${Math.random().toString(36).slice(2, 6)}`,
-                        title: t,
-                        timeframe: act.timeframe,
-                        note: act.note,
-                        priority: act.priority || 'normal',
-                        status: 'active',
-                        source: 'chat',
-                        createdAt: nowTs,
-                        updatedAt: nowTs,
-                      },
-                      ...prev,
-                    ]);
-                    showToast(`已加入近期计划：「${t}」`);
-                  });
               } else if (act.type === 'plan_complete') {
                 hasPlanAction = true;
-                autoExecuted.push(String(idx));
+                autoExecuted.push(idxKey);
                 executeCcaAction(act, settingsRef.current)
                   .then((msg) => {
                     refreshPlans();
@@ -1831,39 +1860,15 @@ export function App() {
                     );
                     showToast(`已完成近期计划：「${act.title}」`);
                   });
-              } else if (act.type === 'pickup_add') {
-                hasPickupAction = true;
-                autoExecuted.push(String(idx));
-                executeCcaAction(act, settingsRef.current)
-                  .then((msg) => {
-                    if (act.pickupCode) {
-                      const codeKey = `PICKUP-${act.pickupCode.trim().toUpperCase()}`;
-                      setCollectedPickups((prev) => prev.filter((x) => x !== codeKey));
-                    }
-                    loadShipments();
-                    showToast(msg);
-                  })
-                  .catch((err) => {
-                    showToast(err instanceof Error ? err.message : '添加快递失败');
-                  });
               } else if (act.type === 'memory_save' || act.type === 'memory_forget') {
-                autoExecuted.push(String(idx));
+                autoExecuted.push(idxKey);
                 executeCcaAction(act, settingsRef.current)
                   .then((msg) => {
-                    if (msg) showToast(msg);
-                  })
-                  .catch(() => {});
-              } else if (act.type === 'proactive_config') {
-                autoExecuted.push(String(idx));
-                executeCcaAction(act, settingsRef.current)
-                  .then((msg) => {
-                    refreshProactiveConfig();
-                    refreshBriefings();
                     if (msg) showToast(msg);
                   })
                   .catch(() => {});
               } else if (act.type === 'plugin_save' || act.type === 'plugin_delete') {
-                autoExecuted.push(String(idx));
+                autoExecuted.push(idxKey);
                 const alreadySavedViaTool =
                   act.type === 'plugin_save' &&
                   savedPluginCards.some((c) => c.type === 'plugin_save' && c.id === act.id);
@@ -1877,28 +1882,6 @@ export function App() {
                       showToast(err instanceof Error ? err.message : '保存插件失败');
                     });
                 }
-              } else if (act.type === 'alarm') {
-                autoExecuted.push(String(idx));
-                executeCcaAction(act, settingsRef.current)
-                  .then((msg) => {
-                    showToast(msg);
-                  })
-                  .catch((err) => {
-                    const errMsg = err instanceof Error ? err.message : '创建闹钟失败';
-                    showToast(errMsg);
-                    updateActiveThread((prev) =>
-                      prev.map((m) =>
-                        m.id === assistantId
-                          ? {
-                              ...m,
-                              executedActionKeys: (m.executedActionKeys ?? []).filter(
-                                (k) => k !== String(idx)
-                              ),
-                            }
-                          : m
-                      )
-                    );
-                  });
               }
             });
             updateActiveThread((prev) =>
@@ -1923,9 +1906,14 @@ export function App() {
                     : {}),
                   actions: actions.length > 0 ? actions : undefined,
                   executedActionKeys: autoExecuted.length > 0 ? autoExecuted : undefined,
+                  rejectedActionKeys: autoRejected.length > 0 ? autoRejected : undefined,
                 };
               })
             );
+            if (pendingCreationQueueItems.length > 0) {
+              pendingActionQueueRef.current.push(...pendingCreationQueueItems);
+              openNextQueuedActionApprovalRef.current();
+            }
             if (activeStreamsRef.current.get(threadKey)?.assistantId === assistantId) {
               activeStreamsRef.current.delete(threadKey);
               syncStreamingThreads();
@@ -2339,18 +2327,153 @@ export function App() {
     }
   }, [syncStreamingThreads]);
 
+  const refreshAfterAction = useCallback(
+    (action: CcaAction) => {
+      if (
+        action.type === 'remind_track' ||
+        action.type === 'remind_update' ||
+        action.type === 'remind_complete' ||
+        action.type === 'remind_delete'
+      ) {
+        void refreshReminders();
+      } else if (
+        action.type === 'plan_add' ||
+        action.type === 'plan_update' ||
+        action.type === 'plan_complete' ||
+        action.type === 'plan_delete'
+      ) {
+        void refreshPlans();
+      } else if (action.type === 'agenda_publish') {
+        void refreshReminders();
+        scheduleProactiveReplan('chat_agenda', true);
+      } else if (action.type === 'pickup_add' || action.type === 'pickup_collect') {
+        if (action.type === 'pickup_add' && action.pickupCode) {
+          const codeKey = `PICKUP-${action.pickupCode.trim().toUpperCase()}`;
+          setCollectedPickups((prev) => prev.filter((x) => x !== codeKey));
+        }
+        void loadShipments();
+      } else if (action.type === 'calendar_create') {
+        void refreshCalendar();
+      } else if (action.type === 'ledger_add') {
+        setLedgerRefreshSignal((n) => n + 1);
+      } else if (action.type === 'proactive_config') {
+        void refreshProactiveConfig();
+        void refreshBriefings();
+        scheduleProactiveReplan('proactive_cfg', true);
+      }
+    },
+    [
+      loadShipments,
+      refreshBriefings,
+      refreshCalendar,
+      refreshPlans,
+      refreshProactiveConfig,
+      refreshReminders,
+      scheduleProactiveReplan,
+    ]
+  );
+
   const handleMarkActionExecuted = useCallback(
     (sideId: string | null, msgId: string, actionKey: string) => {
       updateThreadMessages(sideId, (prev) =>
         prev.map((m) =>
           m.id === msgId
-            ? { ...m, executedActionKeys: Array.from(new Set([...(m.executedActionKeys ?? []), actionKey])) }
+            ? {
+                ...m,
+                executedActionKeys: Array.from(new Set([...(m.executedActionKeys ?? []), actionKey])),
+                rejectedActionKeys: (m.rejectedActionKeys ?? []).filter((k) => k !== actionKey),
+              }
             : m
         )
       );
     },
     [updateThreadMessages]
   );
+
+  const handleMarkActionRejected = useCallback(
+    (sideId: string | null, msgId: string, actionKey: string) => {
+      updateThreadMessages(sideId, (prev) =>
+        prev.map((m) =>
+          m.id === msgId
+            ? {
+                ...m,
+                rejectedActionKeys: Array.from(new Set([...(m.rejectedActionKeys ?? []), actionKey])),
+              }
+            : m
+        )
+      );
+    },
+    [updateThreadMessages]
+  );
+
+  const handleUpdateMessageAction = useCallback(
+    (sideId: string | null, msgId: string, actionIndex: number, nextAction: CcaAction) => {
+      updateThreadMessages(sideId, (prev) =>
+        prev.map((m) => {
+          if (m.id !== msgId || !m.actions) return m;
+          const nextActions = m.actions.map((a, i) => (i === actionIndex ? nextAction : a));
+          return { ...m, actions: nextActions };
+        })
+      );
+    },
+    [updateThreadMessages]
+  );
+
+  const openNextQueuedActionApproval = useCallback(() => {
+    if (pendingMcpConfirmRef.current) return;
+    const next = pendingActionQueueRef.current.shift();
+    if (!next) return;
+    const { toolName, serverName, args } = actionToToolLikeArgs(next.action);
+    const id = `act-appr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const confirmItem: PendingMcpConfirm = {
+      id,
+      toolName,
+      serverName,
+      args,
+      confirmMode: 'creation',
+      actionContext: next,
+      reason: `请确认是否创建这条${serverName}`,
+      resolve: (decision) => {
+        const approvedFlag = typeof decision === 'boolean' ? decision : Boolean(decision?.approved);
+        const editedArgs =
+          typeof decision === 'object' && decision?.editedArgs ? decision.editedArgs : undefined;
+        setPendingMcpConfirm((prev) => (prev?.id === id ? null : prev));
+        pendingMcpConfirmRef.current = null;
+        if (approvedFlag) {
+          const finalAction = editedArgs
+            ? applyEditedArgsToAction(next.action, editedArgs)
+            : next.action;
+          if (editedArgs) {
+            handleUpdateMessageAction(next.sideId, next.messageId, next.actionIndex, finalAction);
+          }
+          void executeCcaAction(finalAction, settingsRef.current)
+            .then((msg) => {
+              handleMarkActionExecuted(next.sideId, next.messageId, String(next.actionIndex));
+              refreshAfterAction(finalAction);
+              showToast(msg);
+            })
+            .catch((err) => {
+              showToast(err instanceof Error ? err.message : '创建失败');
+            });
+        } else {
+          handleMarkActionRejected(next.sideId, next.messageId, String(next.actionIndex));
+          showToast('已拒绝创建');
+        }
+        window.setTimeout(() => {
+          openNextQueuedActionApproval();
+        }, 60);
+      },
+    };
+    pendingMcpConfirmRef.current = confirmItem;
+    setPendingMcpConfirm(confirmItem);
+  }, [
+    handleMarkActionExecuted,
+    handleMarkActionRejected,
+    handleUpdateMessageAction,
+    refreshAfterAction,
+    showToast,
+  ]);
+  openNextQueuedActionApprovalRef.current = openNextQueuedActionApproval;
 
   const handleRecallMessage = useCallback(
     (sideId: string | null, messageId: string) => {
@@ -2754,6 +2877,10 @@ export function App() {
             setLightboxImage(null);
             return;
           }
+          if (s.approvalModalOpen && pendingMcpConfirmRef.current) {
+            pendingMcpConfirmRef.current.resolve(false, 'once');
+            return;
+          }
           if (s.messageMenuOpen) {
             setCloseMessageMenuSignal((n) => n + 1);
             return;
@@ -2815,20 +2942,16 @@ export function App() {
   }, [deliverProactiveItemsToChat, navigateTab, refreshCalendar, refreshInbox, refreshPermissions, showToast]);
 
   useEffect(() => {
-    if (!pluginMenuOpen && !lightboxImage && !pendingInterject && !pendingMcpConfirm) return;
+    if (!pluginMenuOpen && !lightboxImage && !pendingInterject) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (pendingInterject) setPendingInterject(null);
-      else if (pendingMcpConfirm) {
-        const p = pendingMcpConfirm;
-        setPendingMcpConfirm(null);
-        void resolveApproval(settingsRef.current, p.id, 'denied', 'once').then(() => refreshApprovals());
-      } else if (lightboxImage) setLightboxImage(null);
+      else if (lightboxImage) setLightboxImage(null);
       else if (pluginMenuOpen) setPluginMenuOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pluginMenuOpen, lightboxImage, pendingInterject, pendingMcpConfirm, refreshApprovals]);
+  }, [pluginMenuOpen, lightboxImage, pendingInterject]);
 
   const updateSettings = (patch: Partial<CcaSettings>) => {
     const nextTheme = patch.theme;
@@ -3339,6 +3462,10 @@ export function App() {
                 onMarkActionExecuted={(msgId, actionKey) =>
                   handleMarkActionExecuted(null, msgId, actionKey)
                 }
+                onRejectAction={(msgId, actionKey) =>
+                  handleMarkActionRejected(null, msgId, actionKey)
+                }
+                onActionExecutedSuccess={refreshAfterAction}
                 onRecallMessage={(msgId) => handleRecallMessage(null, msgId)}
                 onRegenerateMessage={(msgId) => handleRegenerateMessage(null, msgId)}
                 onEditResendMessage={(msgId, newText, atts, replyTo) =>
@@ -3647,7 +3774,7 @@ export function App() {
       <SideChatWindow
         sideChat={activeSideChat}
         isStreaming={isActiveSideChatStreaming}
-        canEscapeClose={!sidebarOpen && !modelPickerOpen && !profileOpen && !lightboxImage && !pendingInterject && !messageMenuOpen}
+        canEscapeClose={!sidebarOpen && !modelPickerOpen && !profileOpen && !lightboxImage && !pendingInterject && !messageMenuOpen && !pendingMcpConfirm}
         events={events}
         calendarEvents={calendarEvents}
         settings={settings}
@@ -3664,6 +3791,10 @@ export function App() {
         onMarkActionExecuted={(sideId, msgId, actionKey) =>
           handleMarkActionExecuted(sideId, msgId, actionKey)
         }
+        onRejectAction={(sideId, msgId, actionKey) =>
+          handleMarkActionRejected(sideId, msgId, actionKey)
+        }
+        onActionExecutedSuccess={refreshAfterAction}
         onRecallMessage={(sideId, msgId) => handleRecallMessage(sideId, msgId)}
         onRegenerateMessage={(sideId, msgId) => handleRegenerateMessage(sideId, msgId)}
         onEditResendMessage={(sideId, msgId, newText, atts, replyTo) =>
@@ -3865,69 +3996,19 @@ export function App() {
         </div>
       )}
 
-      {pendingMcpConfirm && (
-        <div
-          className="fixed inset-0 z-[90] flex items-center justify-center px-5"
-          style={{ background: 'rgba(15, 23, 42, 0.42)', backdropFilter: 'blur(4px)' }}
-          role="dialog"
-          aria-modal="true"
-          aria-label="敏感工具操作确认"
-          onClick={() => {
-            const p = pendingMcpConfirm;
-            setPendingMcpConfirm(null);
-            void resolveApproval(settingsRef.current, p.id, 'denied', 'once').then(() => refreshApprovals());
-          }}
-        >
-          <div
-            className="cca-card w-full max-w-[360px] p-5 flex flex-col gap-3 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="t-heading text-[16px]">确认调用 {pendingMcpConfirm.serverName}</div>
-            <div className="text-[13px] text-[var(--text-muted)] leading-relaxed">
-              <div>工具：<strong>{pendingMcpConfirm.toolName}</strong></div>
-              {pendingMcpConfirm.reason && <div className="mt-1">{pendingMcpConfirm.reason}</div>}
-            </div>
-            <pre className="text-[11px] bg-[var(--surface-elevated)] text-[var(--text-muted)] rounded-xl p-2.5 overflow-x-auto max-h-[140px] m-0">
-              {JSON.stringify(pendingMcpConfirm.args, null, 2)}
-            </pre>
-            <div className="flex gap-2 pt-1">
-              <button
-                type="button"
-                className="cca-btn-ghost flex-1 py-2 text-[12.5px]"
-                onClick={() => {
-                  const p = pendingMcpConfirm;
-                  setPendingMcpConfirm(null);
-                  void resolveApproval(settingsRef.current, p.id, 'denied', 'once').then(() => refreshApprovals());
-                }}
-              >
-                拒绝
-              </button>
-              <button
-                type="button"
-                className="cca-btn-ghost flex-1 py-2 text-[12.5px]"
-                onClick={() => {
-                  const p = pendingMcpConfirm;
-                  setPendingMcpConfirm(null);
-                  void resolveApproval(settingsRef.current, p.id, 'approved', 'session').then(() => refreshApprovals());
-                }}
-              >
-                本会话允许
-              </button>
-              <button
-                type="button"
-                className="cca-btn-primary flex-1 py-2 text-[12.5px]"
-                onClick={() => {
-                  const p = pendingMcpConfirm;
-                  setPendingMcpConfirm(null);
-                  void resolveApproval(settingsRef.current, p.id, 'approved', 'once').then(() => refreshApprovals());
-                }}
-              >
-                批准本次
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ApprovalCardModal
+        pending={pendingMcpConfirm}
+        onApprove={(editedArgs, scope) => {
+          const p = pendingMcpConfirmRef.current;
+          if (!p) return;
+          p.resolve(editedArgs ? { approved: true, editedArgs } : true, scope || 'once');
+        }}
+        onReject={() => {
+          const p = pendingMcpConfirmRef.current;
+          if (!p) return;
+          p.resolve(false, 'once');
+        }}
+      />
 
       {lightboxImage && (
         <div
