@@ -7,7 +7,7 @@ import type {
   CcaSettings,
 } from '../types/cca';
 
-const LOW_RISK = new Set<CCAPermission>(['assistant', 'notify', 'reminders']);
+const LOW_RISK = new Set<CCAPermission>(['assistant', 'notify', 'reminders', 'agenda']);
 
 function loadJson<T>(key: string, fallback: T): T {
   try {

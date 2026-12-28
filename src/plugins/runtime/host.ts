@@ -18,10 +18,13 @@ import {
   savePluginData,
   updatePlan,
   updateReminder,
+  writeLocalPluginDataSync,
 } from '../../services/hub';
 import { aggregateActivePickups } from '../../services/actions';
 import { addLedgerEntry, formatLedgerQueryForLlm } from '../../services/ledger';
-import { listCapabilities } from './capabilityBus';
+import { clearAgendaBucket, collectAgenda, publishAgenda } from '../../services/agenda';
+import { listCapabilities, dispatchBusEvent } from './capabilityBus';
+import { recordPluginStorageRead } from './telemetry';
 import { parseCcaActions, streamOpenClawChat } from '../../services/openclaw';
 import type {
   CapturedEvent,
@@ -60,53 +63,6 @@ const MAX_STORAGE_BYTES = 512 * 1024;
 const OTP_RE = /验证码|动态密码|动态码|校验码|verification code|OTP/i;
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9-]{1,48}$/;
 
-function storagePrefix(pluginId: string): string {
-  return `cca.pluginstore.${pluginId}.`;
-}
-
-function storageKey(pluginId: string, key: string): string {
-  return `${storagePrefix(pluginId)}${key}`;
-}
-
-function readLocalPluginStore(pluginId: string): Record<string, unknown> {
-  const prefix = storagePrefix(pluginId);
-  const out: Record<string, unknown> = {};
-  for (let i = 0; i < localStorage.length; i++) {
-    const k = localStorage.key(i);
-    if (!k || !k.startsWith(prefix)) continue;
-    const raw = localStorage.getItem(k);
-    if (raw === null) continue;
-    const shortKey = k.slice(prefix.length);
-    try {
-      out[shortKey] = JSON.parse(raw);
-    } catch {
-      out[shortKey] = raw;
-    }
-  }
-  return out;
-}
-
-function writeLocalPluginStore(pluginId: string, data: Record<string, unknown>): void {
-  const prefix = storagePrefix(pluginId);
-  const existingKeys: string[] = [];
-  for (let i = 0; i < localStorage.length; i++) {
-    const k = localStorage.key(i);
-    if (k && k.startsWith(prefix)) existingKeys.push(k);
-  }
-  for (const k of existingKeys) {
-    if (!(k.slice(prefix.length) in data)) {
-      localStorage.removeItem(k);
-    }
-  }
-  for (const [key, val] of Object.entries(data)) {
-    try {
-      localStorage.setItem(storageKey(pluginId, key), JSON.stringify(val ?? null));
-    } catch {
-      // Ignore quota overflow
-    }
-  }
-}
-
 export function syncLocalPluginStoreFromRemote(
   pluginId: string,
   data: Record<string, unknown>
@@ -114,7 +70,7 @@ export function syncLocalPluginStoreFromRemote(
   if (!PLUGIN_ID_RE.test(pluginId) || !data || typeof data !== 'object' || Array.isArray(data)) {
     return;
   }
-  writeLocalPluginStore(pluginId, data);
+  writeLocalPluginDataSync(pluginId, data);
 }
 
 async function copyTextFallback(text: string): Promise<void> {
@@ -174,33 +130,16 @@ export async function handlePluginCall(
     case 'storage.get': {
       const key = String(params.key || '');
       if (!key) return null;
-      const local = readLocalPluginStore(plugin.id);
-      if (ctx.settings.hubUrl && ctx.settings.token.trim()) {
-        try {
-          const remote = await fetchPluginData(ctx.settings, plugin.id);
-          const merged = { ...local, ...(remote.data || {}) };
-          if (remote.updatedAt > 0) writeLocalPluginStore(plugin.id, merged);
-          return key in merged ? merged[key] : null;
-        } catch {
-          // Offline fallback to local cache
-        }
-      }
-      return key in local ? local[key] : null;
+      const res = await fetchPluginData(ctx.settings, plugin.id);
+      const data = res.data || {};
+      const found = key in data;
+      recordPluginStorageRead(plugin.id, key, found);
+      return found ? data[key] : null;
     }
 
     case 'storage.getAll': {
-      const local = readLocalPluginStore(plugin.id);
-      if (ctx.settings.hubUrl && ctx.settings.token.trim()) {
-        try {
-          const remote = await fetchPluginData(ctx.settings, plugin.id);
-          const merged = { ...local, ...(remote.data || {}) };
-          if (remote.updatedAt > 0) writeLocalPluginStore(plugin.id, merged);
-          return merged;
-        } catch {
-          // Offline fallback to local cache
-        }
-      }
-      return local;
+      const res = await fetchPluginData(ctx.settings, plugin.id);
+      return res.data || {};
     }
 
     case 'storage.set': {
@@ -210,26 +149,24 @@ export async function handlePluginCall(
       if (new Blob([encoded]).size > MAX_STORAGE_BYTES) {
         throw new Error('storage value exceeds 512 KB');
       }
-      localStorage.setItem(storageKey(plugin.id, key), encoded);
-      if (ctx.settings.hubUrl && ctx.settings.token.trim()) {
-        await savePluginData(ctx.settings, plugin.id, {
-          key,
-          value: params.value ?? null,
-        }).catch(() => {});
-      }
+      await savePluginData(ctx.settings, plugin.id, {
+        key,
+        value: params.value ?? null,
+        source: 'plugin',
+        sourcePluginId: plugin.id,
+      });
       return { ok: true };
     }
 
     case 'storage.remove': {
       const key = String(params.key || '');
       if (key) {
-        localStorage.removeItem(storageKey(plugin.id, key));
-        if (ctx.settings.hubUrl && ctx.settings.token.trim()) {
-          await savePluginData(ctx.settings, plugin.id, {
-            key,
-            remove: true,
-          }).catch(() => {});
-        }
+        await savePluginData(ctx.settings, plugin.id, {
+          key,
+          remove: true,
+          source: 'plugin',
+          sourcePluginId: plugin.id,
+        });
       }
       return { ok: true };
     }
@@ -532,6 +469,32 @@ export async function handlePluginCall(
       return res;
     }
 
+    case 'agenda.list': {
+      assertPermission(plugin, 'agenda');
+      return collectAgenda({ now: Date.now() });
+    }
+
+    case 'agenda.publish': {
+      assertPermission(plugin, 'agenda');
+      const items = Array.isArray(params.items) ? params.items : [];
+      const bucket = `plugin:${plugin.id}`;
+      const res = publishAgenda(bucket, items, {
+        source: 'plugin',
+        label: plugin.name,
+        replace: params.replace !== false,
+      });
+      dispatchBusEvent('agenda.changed', { bucket, count: res.accepted }, plugin.id);
+      return res;
+    }
+
+    case 'agenda.clear': {
+      assertPermission(plugin, 'agenda');
+      const bucket = `plugin:${plugin.id}`;
+      clearAgendaBucket(bucket);
+      dispatchBusEvent('agenda.changed', { bucket, cleared: true }, plugin.id);
+      return { ok: true };
+    }
+
     case 'pickups.list': {
       assertPermission(plugin, 'inbox.read');
       const shipRes = await fetchShipments(ctx.settings);
@@ -664,6 +627,8 @@ export async function handlePluginCall(
       if (params.data && typeof params.data === 'object' && !Array.isArray(params.data)) {
         return savePluginData(ctx.settings, targetId, {
           data: params.data as Record<string, unknown>,
+          source: 'plugin',
+          sourcePluginId: plugin.id,
         });
       }
       const key = typeof params.key === 'string' ? params.key.trim() : '';
@@ -674,12 +639,16 @@ export async function handlePluginCall(
           appendItem: params.appendItem,
           dedupeKey: typeof params.dedupeKey === 'string' ? params.dedupeKey : undefined,
           maxItems: typeof params.maxItems === 'number' ? params.maxItems : undefined,
+          source: 'plugin',
+          sourcePluginId: plugin.id,
         });
       }
       return savePluginData(ctx.settings, targetId, {
         key,
         value: params.value,
         remove: params.remove === true,
+        source: 'plugin',
+        sourcePluginId: plugin.id,
       });
     }
 

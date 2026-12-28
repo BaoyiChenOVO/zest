@@ -22,7 +22,7 @@ function parseJsonObj<T extends Record<string, unknown>>(raw: string | undefined
 const PREFILL_PROVIDER_KEYS = parseJsonObj<Record<string, string>>(import.meta.env.VITE_ZEST_PROVIDER_KEYS_JSON);
 const PREFILL_CUSTOM_KEY = envStr(import.meta.env.VITE_ZEST_CUSTOM_API_KEY);
 const PREFILL_ACTIVE_PROVIDER = envStr(import.meta.env.VITE_ZEST_ACTIVE_PROVIDER) || (envStr(import.meta.env.VITE_ZEST_CUSTOM_BASE_URL) ? 'custom' : 'deepseek');
-const PREFILL_ACTIVE_MODEL = envStr(import.meta.env.VITE_ZEST_ACTIVE_MODEL) || envStr(import.meta.env.VITE_ZEST_CUSTOM_MODEL) || (PREFILL_ACTIVE_PROVIDER === 'custom' ? 'openclaw' : 'deepseek-chat');
+const PREFILL_ACTIVE_MODEL = envStr(import.meta.env.VITE_ZEST_ACTIVE_MODEL) || envStr(import.meta.env.VITE_ZEST_CUSTOM_MODEL) || (PREFILL_ACTIVE_PROVIDER === 'custom' ? 'openclaw' : 'deepseek-flash');
 
 export const DEFAULT_PROACTIVE_CONFIG = {
   enabled: true,
@@ -62,6 +62,7 @@ export const DEFAULT_SETTINGS: CcaSettings = {
   customModelId: envStr(import.meta.env.VITE_ZEST_CUSTOM_MODEL),
   visionProviderId: '',
   visionModelId: '',
+  reasoningEffort: 'auto',
   memoryAutoSave: true,
   maxHistoryTurns: 12,
   updateUrl: envStr(import.meta.env.VITE_ZEST_UPDATE_URL) || 'https://api.github.com/repos/BaoyiChenOVO/zest/releases/latest',
@@ -797,6 +798,7 @@ export const STORAGE_KEYS = {
   deliveredProactiveIds: 'cca.proactive.delivered.v1',
   plans: 'cca.plans.v1',
   collectedPickups: 'cca.pickups.collected.v1',
+  completedCalendarEvents: 'cca.calendar.completed.v1',
   shareHistory: 'cca.share.history.v1',
   actionLogs: 'cca.notify.logs.v1',
 } as const;

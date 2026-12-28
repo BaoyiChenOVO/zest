@@ -116,6 +116,7 @@ const SwipeToDeleteRow: React.FC<{
   const actionRef = useRef<HTMLButtonElement | null>(null);
   const labelRef = useRef<HTMLSpanElement | null>(null);
 
+  const [deleting, setDeleting] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const [armed, setArmed] = useState(false);
@@ -212,6 +213,7 @@ const SwipeToDeleteRow: React.FC<{
   const triggerDelete = () => {
     if (deletingRef.current) return;
     deletingRef.current = true;
+    setDeleting(true);
     clearHideTimer();
     setRevealed(true);
     setArmed(true);
@@ -222,8 +224,8 @@ const SwipeToDeleteRow: React.FC<{
     const reduced = prefersReducedMotion();
     applyOffset(-width - 12, reduced);
 
-    const collapseDelay = reduced ? 0 : 120;
-    const finishDelay = reduced ? 0 : 300;
+    const collapseDelay = reduced ? 0 : 60;
+    const finishDelay = reduced ? 0 : 200;
     if (reduced) {
       setRemoving(true);
       onDelete();
@@ -405,6 +407,7 @@ const SwipeToDeleteRow: React.FC<{
     <div
       ref={rowRef}
       className="cca-swipe-row"
+      data-deleting={deleting ? 'true' : undefined}
       data-removing={removing ? 'true' : undefined}
     >
       <div className="cca-swipe-row-inner">
@@ -1219,7 +1222,11 @@ export const BUILTIN_PLUGIN_RENDERERS: Record<string, CcaPluginDefinition> = {
       const activeShipments: ShipmentItem[] = [];
       for (const s of ctx.shipments || []) {
         if (s.status === 'signed') continue;
-        if (ctx.collectedPickups.includes(s.id) || ctx.collectedPickups.includes(s.trackingNo)) continue;
+        if (
+          ctx.collectedPickups.includes(s.id) ||
+          ctx.collectedPickups.includes(s.trackingNo) ||
+          (s.smsEventId && ctx.collectedPickups.includes(s.smsEventId))
+        ) continue;
         if (s.pickupCode) {
           const codeKey = s.pickupCode.trim().toLowerCase();
           if (seenCodes.has(codeKey)) continue;

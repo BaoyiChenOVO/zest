@@ -58,13 +58,24 @@ async function main() {
 
     const chatLlm = providers.resolveActiveChatLlm(baseSettings);
     assert.equal(chatLlm.providerId, 'deepseek');
-    assert.equal(chatLlm.model, 'deepseek-chat');
+    assert.equal(chatLlm.model, 'deepseek-flash', 'legacy deepseek-chat must auto-migrate to deepseek-flash');
+    assert.equal(chatLlm.supportsVision, true);
+    assert.equal(chatLlm.reasoning, true);
 
-    // Auto-select vision model from qwen when active chat model (deepseek) is text-only
+    const dsPro = providers.resolveActiveChatLlm({ ...baseSettings, activeModelId: 'deepseek-reasoner' });
+    assert.equal(dsPro.model, 'deepseek-v4-pro', 'legacy deepseek-reasoner must auto-migrate to deepseek-v4-pro');
+
+    // DeepSeek V4.1 Flash itself supports vision; fallback to Qwen works when active is text-only deepseek-v4-pro
     const normalVision = providers.resolveNormalVisionLlm(baseSettings);
-    assert.equal(normalVision.providerId, 'qwen');
+    assert.equal(normalVision.providerId, 'deepseek');
     assert.equal(normalVision.supportsVision, true);
     assert.equal(normalVision.protocol, 'som');
+
+    // When active model is text-only deepseek-v4-pro, auto-picks deepseek-flash (first configured vision model)
+    const textOnlyProVision = providers.resolveNormalVisionLlm({ ...baseSettings, activeModelId: 'deepseek-v4-pro' });
+    assert.equal(textOnlyProVision.providerId, 'deepseek');
+    assert.equal(textOnlyProVision.model, 'deepseek-flash');
+    assert.equal(textOnlyProVision.supportsVision, true);
 
     // Advanced GUI model off -> undefined (seamless fallback)
     assert.equal(providers.resolveAdvancedPhoneLlm(baseSettings), undefined);
@@ -357,7 +368,7 @@ async function main() {
     const pluginSecBody = pluginSecMatch[0].replace(/export async function fetchPluginData$/, '');
     const hubSliceTmp = path.join(tmpDir, 'src/services/hub.mjs');
     const hubSliceTranspiled = ts.transpileModule(
-      `const KEYS = { plugins: 'xcc.local.plugins', reminders: 'xcc.local.reminders', plans: 'xcc.local.plans', shipments: 'xcc.local.shipments' };
+      `const KEYS = { plugins: 'xcc.local.plugins', pluginData: 'xcc.local.pluginData', pluginSnapshots: 'xcc.local.pluginSnapshots', reminders: 'xcc.local.reminders', plans: 'xcc.local.plans', shipments: 'xcc.local.shipments' };
        const STORAGE_KEYS = { dismissedPlugins: 'cca.plugins.claw.dismissed.v1', installedPlugins: 'cca.plugins.claw.installed.v1' };
        function readStore(k, f) { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : f; } catch { return f; } }
        function writeStore(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
@@ -443,12 +454,73 @@ async function main() {
       `export function aggregateActivePickups() { return []; }\n`,
       'utf8'
     );
+    const buildSdkPath = await transpileModule('src/plugins/runtime/sdk.ts', tmpDir);
+    const buildSrcdocPath = await transpileModule('src/plugins/runtime/buildSrcdoc.ts', tmpDir, [
+      ["'./sdk'", "'./sdk.mjs'"],
+    ]);
+    assert.ok(buildSdkPath && buildSrcdocPath);
+    const telemetryPath = await transpileModule('src/plugins/runtime/telemetry.ts', tmpDir);
+    assert.ok(telemetryPath);
+    const verifierPath = await transpileModule('src/agent/pluginVerifier.ts', tmpDir, [
+      ["'../plugins/runtime/buildSrcdoc'", "'../plugins/runtime/buildSrcdoc.mjs'"],
+    ]);
+    const agendaPath = await transpileModule('src/services/agenda.ts', tmpDir);
+    const behaviorLogPath = await transpileModule('src/services/behaviorLog.ts', tmpDir);
+    const plannerPath = await transpileModule('src/services/proactivePlanner.ts', tmpDir, [
+      ["'./agenda'", "'./agenda.mjs'"],
+    ]);
+    const httpStubPath = path.join(tmpDir, 'src/services/connectors/http-stub.mjs');
+    await fs.mkdir(path.dirname(httpStubPath), { recursive: true });
+    await fs.writeFile(httpStubPath, `export async function httpRequest() { return { ok: false, status: 0, text: '' }; }\n`, 'utf8');
+    const providersStubPath = path.join(tmpDir, 'src/data/providers-stub.mjs');
+    await fs.mkdir(path.dirname(providersStubPath), { recursive: true });
+    await fs.writeFile(providersStubPath, `export function resolveActiveChatLlm() { return null; } export function normalizeChatCompletionsUrl(u) { return u; }\n`, 'utf8');
+    const habitMinerPath = await transpileModule('src/services/habitMiner.ts', tmpDir, [
+      ["'../bridge/ccaBridge'", "'../bridge/ccaBridge.mjs'"],
+      ["'../data/providers'", "'../data/providers-stub.mjs'"],
+      ["'./agenda'", "'./agenda.mjs'"],
+      ["'./behaviorLog'", "'./behaviorLog.mjs'"],
+      ["'./connectors/http'", "'./connectors/http-stub.mjs'"],
+      ["'./memoryEngine'", "'./memoryEngine.mjs'"],
+    ]);
+    const weeklyReportStubPath = path.join(tmpDir, 'src/services/weeklyReport-stub.mjs');
+    await fs.writeFile(
+      weeklyReportStubPath,
+      `export async function runWeeklyReportIfDue() { return { generated: false, title: '本周习惯与提醒小结', body: 'ok', stats: {} }; }\n`,
+      'utf8'
+    );
+    const weeklyReportPath = await transpileModule('src/services/weeklyReport.ts', tmpDir, [
+      ["'../data/personaSkill'", "'../data/personaSkill-stub.mjs'"],
+      ["'../data/providers'", "'../data/providers-stub.mjs'"],
+      ["'./behaviorLog'", "'./behaviorLog.mjs'"],
+      ["'./connectors/http'", "'./connectors/http-stub.mjs'"],
+      ["'./habitMiner'", "'./habitMiner.mjs'"],
+      ["'./hub'", "'./hub-weekly-stub.mjs'"],
+      ["'./memoryEngine'", "'./memoryEngine.mjs'"],
+    ]);
+    await fs.writeFile(path.join(tmpDir, 'src/data/personaSkill-stub.mjs'), `export const ZEST_VOICE_SKILL_PROMPT = '';\n`, 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'src/services/hub-weekly-stub.mjs'), `export function saveLatestBriefingLocal() {}\n`, 'utf8');
+    const runnerStubPath = path.join(tmpDir, 'src/services/proactiveRunner-stub.mjs');
+    await fs.writeFile(
+      runnerStubPath,
+      `export function getLastPlannedReminders() { return []; }
+       export async function runProactivePlanner() { return { ok: true, agendaCount: 0, planned: [], usedLlm: 0, cooldownNotices: [] }; }\n`,
+      'utf8'
+    );
 
     const btPath = await transpileModule('src/services/builtinTools.ts', tmpDir, [
       ["'../bridge/ccaBridge'", "'../bridge/ccaBridge.mjs'"],
       ["'../data/defaults'", "'../data/defaults.mjs'"],
+      ["'../agent/pluginVerifier'", "'../agent/pluginVerifier.mjs'"],
       ["'../plugins/runtime/capabilityBus'", "'../plugins/runtime/capabilityBus.mjs'"],
+      ["'../plugins/runtime/telemetry'", "'../plugins/runtime/telemetry.mjs'"],
       ["'./actions'", "'./actions-bt-stub.mjs'"],
+      ["'./agenda'", "'./agenda.mjs'"],
+      ["'./behaviorLog'", "'./behaviorLog.mjs'"],
+      ["'./habitMiner'", "'./habitMiner.mjs'"],
+      ["'./weeklyReport'", "'./weeklyReport-stub.mjs'"],
+      ["'./proactivePlanner'", "'./proactivePlanner.mjs'"],
+      ["'./proactiveRunner'", "'./proactiveRunner-stub.mjs'"],
       ["'./connectors/linkReader'", "'./connectors/linkReader.mjs'"],
       ["'./connectors/webSearch'", "'./connectors/webSearch.mjs'"],
       ["'./hub'", "'./hub.mjs'"],
@@ -457,7 +529,7 @@ async function main() {
     ]);
     const bt = await import(pathToFileURL(btPath).href);
     const bTools = bt.getEnabledBuiltinTools([{ id: 'web-search', name: '联网搜索', category: '生活服务', access: 'auto', config: {} }]);
-    assert.ok(bTools.length >= 25, `expected full builtin tool suite (>=25), got ${bTools.length}`);
+    assert.ok(bTools.length >= 28, `expected full builtin tool suite (>=28), got ${bTools.length}`);
     for (const reqTool of [
       'zest_web_search',
       'zest_read_webpage',
@@ -468,6 +540,70 @@ async function main() {
       'zest_reminder_upsert',
       'zest_reminder_complete',
       'zest_reminder_delete',
+      'zest_plugin_plan',
+      'zest_plugin_patch',
+      'zest_plugin_rollback',
+    ]) {
+      assert.ok(bTools.some((t) => t.toolName === reqTool), `missing builtin tool ${reqTool}`);
+    }
+
+    // Agent Harness tests: argRepair, pluginVerifier, toolRouter, traceStore
+    const argRepairPath = await transpileModule('src/agent/argRepair.ts', tmpDir);
+    const argRepair = await import(pathToFileURL(argRepairPath).href);
+    const okArg = argRepair.parseToolCallArgs('zest_plugin_save', '{"id":"demo","name":"演示","html":"<div>\nhi</div>",}');
+    assert.equal(okArg.ok, true);
+    assert.equal(okArg.repaired, true);
+    assert.equal(okArg.args.id, 'demo');
+    const badArg = argRepair.parseToolCallArgs('zest_reminder_upsert', '{broken json');
+    assert.equal(badArg.ok, false, 'invalid JSON must NEVER silently return {}');
+    assert.ok(badArg.error);
+
+    const verifier = await import(pathToFileURL(verifierPath).href);
+    assert.equal(verifier.verifyPluginStatic('<div><script>window.cca.ui.toast("hi")</script></div>').ok, false);
+    assert.equal(verifier.verifyPluginStatic('<div><script>localStorage.setItem("a","1")</script></div>').ok, false);
+    assert.equal(verifier.verifyPluginStatic('<div><script>alert("hi")</script></div>').ok, false);
+    assert.equal(verifier.verifyPluginStatic('<script src="https://cdn.example.com/x.js"></script><div>ok</div>').ok, false);
+    assert.equal(verifier.verifyPluginStatic('<div><script>const x = {;</script></div>').ok, false);
+    const cleanCheck = verifier.verifyPluginStatic('<style>body{padding:12px}</style><div>hi</div><script>async function init(){await window.cca.storage.get("k");window.cca.toast("ok");}init();</script>');
+    assert.equal(cleanCheck.ok, true, `expected clean plugin to pass, got: ${cleanCheck.errors.join('; ')}`);
+
+    const routerPath = await transpileModule('src/agent/toolRouter.ts', tmpDir, [
+      ["'../services/builtinTools'", "'../services/builtinTools.mjs'"],
+    ]);
+    const router = await import(pathToFileURL(routerPath).href);
+    assert.equal(router.classifyAgentMode('帮我做一个番茄钟小程序'), 'plugin_builder');
+    assert.equal(router.classifyAgentMode('把拿快递提醒改成今晚十一点'), 'data_ops');
+    assert.equal(router.classifyAgentMode('今天北京冷不冷'), 'chat');
+    const pluginRouted = router.routeToolsForMode('plugin_builder', bTools);
+    assert.ok(pluginRouted.length <= 16 && pluginRouted.some((t) => t.toolName === 'zest_plugin_patch'));
+    assert.ok(pluginRouted.some((t) => t.toolName === 'zest_plugin_plan'));
+    const chatRouted = router.routeToolsForMode('chat', bTools);
+    assert.ok(chatRouted.length <= 14 && !chatRouted.some((t) => t.toolName === 'zest_plugin_save'));
+
+    const tracePath = await transpileModule('src/agent/traceStore.ts', tmpDir);
+    const traceMod = await import(pathToFileURL(tracePath).href);
+    traceMod.clearAgentTraces();
+    traceMod.saveAgentTrace({
+      id: 'tr-test',
+      startedAt: Date.now() - 1500,
+      durationMs: 1500,
+      model: 'deepseek-v4-pro',
+      mode: 'plugin_builder',
+      reasoningEffort: 'high',
+      routedToolsCount: 14,
+      rounds: 3,
+      autoRepairs: 1,
+      compactedChars: 420,
+      ok: true,
+      userPromptPreview: '做一个饮水打卡小程序',
+      events: [{ at: Date.now(), kind: 'verify_pass', label: '通过沙箱自检' }],
+    });
+    const loadedTraces = traceMod.loadAgentTraces();
+    assert.equal(loadedTraces.length, 1);
+    assert.ok(traceMod.formatTraceForCopy(loadedTraces[0]).includes('deepseek-v4-pro'));
+
+    // Verify additional core data/plugin tools exist
+    for (const reqTool of [
       'zest_plan_list',
       'zest_plan_upsert',
       'zest_pickup_list',
@@ -864,6 +1000,694 @@ async function main() {
     assert.equal(ma.hasPrecedingUserMessage(sampleThread, 0), false);
     assert.equal(ma.hasPrecedingUserMessage(sampleThread, 1), true);
     assert.equal(ma.hasPrecedingUserMessage([{ id: 'a0', role: 'assistant', content: 'hi', createdAt: 0 }], 0), false);
+
+    // =========================================================================
+    // v1.2.1 End-to-End Tests: Unified Plugin Storage + Type Alignment + Bus + Compaction
+    // =========================================================================
+    localStorage.clear();
+    const unifiedSecMatch = hubSrc.match(/function pluginStorePrefix[\s\S]*?(?=\nexport async function fetchEcosystem)/);
+    assert.ok(unifiedSecMatch, 'unified plugin storage section must exist in hub.ts');
+    const hubUnifiedPath = path.join(tmpDir, 'src/services/hub-unified.mjs');
+    const hubUnifiedTranspiled = ts.transpileModule(
+      `import { dispatchBusEvent } from '../plugins/runtime/capabilityBus.mjs';
+       const KEYS = { plugins: 'xcc.local.plugins', pluginData: 'xcc.local.pluginData', pluginSnapshots: 'xcc.local.pluginSnapshots' };
+       function readStore(k, f) { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : f; } catch { return f; } }
+       function writeStore(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
+       export {
+         getLocalPluginByIdSync,
+         listLocalPluginsSync,
+         upsertLocalPluginSync,
+         rollbackLocalPluginSync,
+         deleteRemotePlugin,
+         sanitizePluginPermissions,
+       } from './hub.mjs';
+       export async function addShipment() { return { ok: true, item: { id: 's-1', trackingNo: 'T1' } }; }
+       export async function completePlanByTitle() { return { ok: true }; }
+       export async function completeReminder() { return { ok: true }; }
+       export async function createPlan() { return { ok: true, item: { id: 'p-1', title: 'demo' } }; }
+       export async function createReminder() { return { ok: true, item: { id: 'r-1' } }; }
+       export async function createTask() { return { ok: true, item: { id: 't-1' } }; }
+       export async function deletePlanByMatch() { return { ok: true }; }
+       export async function deleteReminder() { return { ok: true }; }
+       export async function emitEcosystemEvent(_s, p) { return { ok: true, event: p }; }
+       export async function fetchPlans() { return { items: [], plans: [] }; }
+       export async function fetchProactiveConfig() { return { config: {} }; }
+       export async function fetchReminders() { return { items: [], reminders: [] }; }
+       export async function fetchShipments() { return { items: [], shipments: [] }; }
+       export async function fetchTasks() { return { items: [] }; }
+       export async function markPickupCollectedHub() { return { ok: true }; }
+       export async function saveBriefingConfig() { return { ok: true }; }
+       export async function saveProactiveConfig() { return { ok: true }; }
+       export async function updatePlan() { return { ok: true }; }
+       export async function updateReminder() { return { ok: true }; }
+       export async function upsertReminderByTitle() { return { ok: true, updated: false, item: { id: 'r-1', title: 'demo', dueAt: Date.now() } }; }
+       ${unifiedSecMatch[0]}`,
+      { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }
+    );
+    await fs.writeFile(hubUnifiedPath, hubUnifiedTranspiled.outputText, 'utf8');
+    const hubUnified = await import(pathToFileURL(hubUnifiedPath).href);
+
+    const ledgerHostStub = path.join(tmpDir, 'src/services/ledger-host-stub.mjs');
+    await fs.writeFile(
+      ledgerHostStub,
+      `export const LEDGER_CATEGORIES = ['餐饮'];
+       export async function addLedgerEntry() { return { ok: true }; }
+       export async function deleteLedgerEntry() { return true; }
+       export function formatLedgerQueryForLlm() { return ''; }\n`,
+      'utf8'
+    );
+    const openclawHostStub = path.join(tmpDir, 'src/services/openclaw-host-stub.mjs');
+    await fs.writeFile(
+      openclawHostStub,
+      `export function parseCcaActions() { return { cleanText: '', actions: [] }; }
+       export async function streamOpenClawChat() {}\n`,
+      'utf8'
+    );
+    const hostPath = await transpileModule('src/plugins/runtime/host.ts', tmpDir, [
+      ["'../../bridge/ccaBridge'", "'../../bridge/ccaBridge.mjs'"],
+      ["'../../services/hub'", "'../../services/hub-unified.mjs'"],
+      ["'../../services/agenda'", "'../../services/agenda.mjs'"],
+      ["'../../services/actions'", "'../../services/actions-bt-stub.mjs'"],
+      ["'../../services/ledger'", "'../../services/ledger-host-stub.mjs'"],
+      ["'./capabilityBus'", "'./capabilityBus.mjs'"],
+      ["'./telemetry'", "'./telemetry.mjs'"],
+      ["'../../services/openclaw'", "'../../services/openclaw-host-stub.mjs'"],
+    ]);
+    const hostMod = await import(pathToFileURL(hostPath).href);
+
+    const btUnifiedPath = path.join(tmpDir, 'src/services/builtinTools-unified.mjs');
+    const btUnifiedSrc = (await fs.readFile(path.join(root, 'src/services/builtinTools.ts'), 'utf8'))
+      .replaceAll("'../bridge/ccaBridge'", "'../bridge/ccaBridge.mjs'")
+      .replaceAll("'../data/defaults'", "'../data/defaults.mjs'")
+      .replaceAll("'../agent/pluginVerifier'", "'../agent/pluginVerifier.mjs'")
+      .replaceAll("'../plugins/runtime/capabilityBus'", "'../plugins/runtime/capabilityBus.mjs'")
+      .replaceAll("'../plugins/runtime/telemetry'", "'../plugins/runtime/telemetry.mjs'")
+      .replaceAll("'./actions'", "'./actions-bt-stub.mjs'")
+      .replaceAll("'./agenda'", "'./agenda.mjs'")
+      .replaceAll("'./behaviorLog'", "'./behaviorLog.mjs'")
+      .replaceAll("'./habitMiner'", "'./habitMiner.mjs'")
+      .replaceAll("'./weeklyReport'", "'./weeklyReport-stub.mjs'")
+      .replaceAll("'./proactivePlanner'", "'./proactivePlanner.mjs'")
+      .replaceAll("'./proactiveRunner'", "'./proactiveRunner-stub.mjs'")
+      .replaceAll("'./connectors/linkReader'", "'./connectors/linkReader.mjs'")
+      .replaceAll("'./connectors/webSearch'", "'./connectors/webSearch.mjs'")
+      .replaceAll("'./hub'", "'./hub-unified.mjs'")
+      .replaceAll("'./ledger'", "'./ledger-bt-stub.mjs'")
+      .replaceAll("'./memoryEngine'", "'./memoryEngine.mjs'");
+    const btUnifiedTranspiled = ts.transpileModule(btUnifiedSrc, {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+    });
+    await fs.writeFile(btUnifiedPath, btUnifiedTranspiled.outputText, 'utf8');
+    const btUnified = await import(pathToFileURL(btUnifiedPath).href);
+
+    const mcpClientStub = path.join(tmpDir, 'src/services/mcpClient-stub.mjs');
+    await fs.writeFile(mcpClientStub, `export async function callMcpTool() { return { ok: true, text: '' }; }\n`, 'utf8');
+    const harnessPath = await transpileModule('src/agent/harness.ts', tmpDir, [
+      ["'../services/builtinTools'", "'../services/builtinTools-unified.mjs'"],
+      ["'../services/mcpClient'", "'../services/mcpClient-stub.mjs'"],
+      ["'./argRepair'", "'./argRepair.mjs'"],
+      ["'./toolRouter'", "'./toolRouter.mjs'"],
+      ["'./traceStore'", "'./traceStore.mjs'"],
+    ]);
+    const harnessMod = await import(pathToFileURL(harnessPath).href);
+
+    const zeroHubSettings = { hubUrl: '', token: '' };
+    const zeroHubHostCtx = { settings: zeroHubSettings, events: [], onToast: () => {} };
+    const zeroHubBtCtx = { settings: zeroHubSettings };
+    const uTools = btUnified.getEnabledBuiltinTools([]);
+    const toolGet = uTools.find((t) => t.toolName === 'zest_plugin_get');
+    const toolDataGet = uTools.find((t) => t.toolName === 'zest_plugin_data_get');
+    const toolDataSet = uTools.find((t) => t.toolName === 'zest_plugin_data_set');
+
+    const dayPlannerPlugin = {
+      id: 'day-planner',
+      name: '一日编排',
+      description: '时间轴',
+      version: '1.0.0',
+      placement: 'page',
+      permissions: ['notify', 'reminders'],
+      approvedPermissions: ['notify', 'reminders'],
+      status: 'active',
+      author: 'Zest',
+      updatedAt: Date.now(),
+      html: '<script>async function load(){ const raw = await window.cca.storage.get("day_plan_2026-12-28"); return JSON.parse(raw || "[]"); } async function save(v){ await window.cca.storage.set("day_plan_2026-12-28", JSON.stringify(v)); }</script>',
+    };
+    const nativePlugin = {
+      id: 'native-notes',
+      name: '原生数组插件',
+      description: 'native',
+      version: '1.0.0',
+      placement: 'page',
+      permissions: ['notify'],
+      approvedPermissions: ['notify'],
+      status: 'active',
+      author: 'Zest',
+      updatedAt: Date.now(),
+      html: '<script>async function load(){ const raw = await window.cca.storage.get("items"); return Array.isArray(raw) ? raw : []; }</script>',
+    };
+    hubUnified.upsertLocalPluginSync(dayPlannerPlugin);
+    hubUnified.upsertLocalPluginSync(nativePlugin);
+
+    // 1. Bus event emitted on LLM write
+    const dataChangedEvents = [];
+    const unsubDataBus = bus.subscribeBusEvent('plugin.data.changed', (ev) => dataChangedEvents.push(ev));
+
+    // 2. Zero-Hub LLM -> Plugin (with JSON-string auto-alignment for JSON.parse plugin!)
+    const dayItems = [
+      { id: 'p1', s: '07:40', e: '08:00', title: '起床洗漱', done: true },
+      { id: 'p2', s: '09:00', e: '11:30', title: '自习', done: false },
+    ];
+    const llmWriteRes = await btUnified.executeBuiltinTool(
+      toolDataSet,
+      { id: 'day-planner', key: 'day_plan_2026-12-28', value: dayItems },
+      zeroHubBtCtx
+    );
+    assert.equal(llmWriteRes.ok, true);
+    assert.ok(llmWriteRes.text.includes('json-string(array)'), `expected auto-serialized json-string(array), got: ${llmWriteRes.text}`);
+    assert.ok(llmWriteRes.text.includes('已自动序列化'), 'should explain auto-serialization to LLM');
+
+    const pluginReadStr = await hostMod.handlePluginCall(
+      dayPlannerPlugin,
+      'storage.get',
+      { key: 'day_plan_2026-12-28' },
+      zeroHubHostCtx
+    );
+    assert.equal(typeof pluginReadStr, 'string', 'day-planner expects JSON string');
+    assert.deepEqual(JSON.parse(pluginReadStr), dayItems, 'plugin JSON.parse(storage.get) must match LLM write');
+    const pluginReadAll = await hostMod.handlePluginCall(dayPlannerPlugin, 'storage.getAll', {}, zeroHubHostCtx);
+    assert.deepEqual(JSON.parse(pluginReadAll['day_plan_2026-12-28']), dayItems);
+
+    assert.equal(dataChangedEvents.length, 1);
+    assert.equal(dataChangedEvents[0].source, 'llm');
+    assert.equal(dataChangedEvents[0].payload.pluginId, 'day-planner');
+    unsubDataBus();
+
+    // Native-array plugin keeps raw array
+    const nativeWriteRes = await btUnified.executeBuiltinTool(
+      toolDataSet,
+      { id: 'native-notes', key: 'items', value: [{ t: 'A' }] },
+      zeroHubBtCtx
+    );
+    assert.equal(nativeWriteRes.ok, true);
+    assert.ok(nativeWriteRes.text.includes('类型：array'));
+    const nativeGot = await hostMod.handlePluginCall(nativePlugin, 'storage.get', { key: 'items' }, zeroHubHostCtx);
+    assert.ok(Array.isArray(nativeGot));
+    assert.deepEqual(nativeGot, [{ t: 'A' }]);
+
+    // zest_plugin_get includes storageTypes
+    const pGetRes = await btUnified.executeBuiltinTool(toolGet, { id: 'day-planner' }, zeroHubBtCtx);
+    const pGetJson = JSON.parse(pGetRes.text);
+    assert.equal(pGetJson.storageTypes['day_plan_2026-12-28'], 'json-string(array)');
+
+    // 3. Zero-Hub Plugin -> LLM
+    await hostMod.handlePluginCall(
+      dayPlannerPlugin,
+      'storage.set',
+      { key: 'user_note', value: { text: 'ok' } },
+      zeroHubHostCtx
+    );
+    const llmReadBack = await btUnified.executeBuiltinTool(
+      toolDataGet,
+      { id: 'day-planner', key: 'user_note' },
+      zeroHubBtCtx
+    );
+    assert.deepEqual(JSON.parse(llmReadBack.text), { text: 'ok' });
+
+    // 4. Remove synchronization (both directions clear BOTH buckets)
+    await hostMod.handlePluginCall(dayPlannerPlugin, 'storage.remove', { key: 'user_note' }, zeroHubHostCtx);
+    assert.equal(localStorage.getItem('cca.pluginstore.day-planner.user_note'), null);
+    assert.equal(JSON.parse(localStorage.getItem('xcc.local.pluginData'))['day-planner'].user_note, undefined);
+
+    await btUnified.executeBuiltinTool(
+      toolDataSet,
+      { id: 'day-planner', key: 'day_plan_2026-12-28', remove: true },
+      zeroHubBtCtx
+    );
+    assert.equal(localStorage.getItem('cca.pluginstore.day-planner.day_plan_2026-12-28'), null);
+    assert.equal(JSON.parse(localStorage.getItem('xcc.local.pluginData'))['day-planner']['day_plan_2026-12-28'], undefined);
+
+    // 5. Pre-v1.2.1 split-bucket migration (hub-only -> plugin, prefix-only -> LLM)
+    localStorage.setItem(
+      'xcc.local.pluginData',
+      JSON.stringify({ 'day-planner': { legacy_hub_key: [{ id: 'old1' }] } })
+    );
+    assert.equal(localStorage.getItem('cca.pluginstore.day-planner.legacy_hub_key'), null);
+    const migratedHubVal = await hostMod.handlePluginCall(
+      dayPlannerPlugin,
+      'storage.get',
+      { key: 'legacy_hub_key' },
+      zeroHubHostCtx
+    );
+    assert.deepEqual(migratedHubVal, [{ id: 'old1' }]);
+    assert.deepEqual(JSON.parse(localStorage.getItem('cca.pluginstore.day-planner.legacy_hub_key')), [{ id: 'old1' }]);
+
+    localStorage.setItem('cca.pluginstore.other-plugin.k1', JSON.stringify({ from: 'prefix' }));
+    const migratedPrefixRes = await btUnified.executeBuiltinTool(
+      toolDataGet,
+      { id: 'other-plugin', key: 'k1' },
+      zeroHubBtCtx
+    );
+    assert.deepEqual(JSON.parse(migratedPrefixRes.text), { from: 'prefix' });
+    assert.deepEqual(JSON.parse(localStorage.getItem('xcc.local.pluginData'))['other-plugin'].k1, { from: 'prefix' });
+
+    // 6. compactApiMessages must NOT prematurely fold the sole/latest zest_plugin_get result
+    const bigHtml = '<div>' + 'x'.repeat(2000) + '</div>';
+    const singleGetMsgs = [
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: '录入行程' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{ id: 'c1', type: 'function', function: { name: 'zest_plugin_get', arguments: '{"id":"day-planner"}' } }],
+      },
+      { role: 'tool', tool_call_id: 'c1', content: bigHtml },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'c2', type: 'function', function: { name: 'zest_plugin_data_set', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'c2', content: 'ok' },
+      { role: 'assistant', content: 'checking' },
+      { role: 'user', content: 'continue' },
+    ];
+    const notFolded = harnessMod.compactApiMessages(singleGetMsgs, 3);
+    assert.equal(notFolded.savedChars, 0, 'latest sole zest_plugin_get under 32k chars must NOT be folded');
+
+    const supersededMsgs = [
+      ...singleGetMsgs,
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{ id: 'c3', type: 'function', function: { name: 'zest_plugin_get', arguments: '{"id":"day-planner"}' } }],
+      },
+      { role: 'tool', tool_call_id: 'c3', content: bigHtml },
+    ];
+    const folded = harnessMod.compactApiMessages(supersededMsgs, 4);
+    assert.ok(folded.savedChars > 1000, 'superseded older zest_plugin_get MUST be folded');
+
+    // =========================================================================
+    // v1.2.2 Tests: Telemetry + Zest UI Kit + Dry-Run Responder + 390px Layout Audit + zest_plugin_inspect
+    // =========================================================================
+    const telemetryMod = await import(pathToFileURL(telemetryPath).href);
+    telemetryMod.clearPluginTelemetry();
+    telemetryMod.recordPluginOpened('day-planner');
+    telemetryMod.recordPluginStorageRead('day-planner', 'day_plan_2026-12-28', true);
+    telemetryMod.recordPluginStorageRead('day-planner', 'missing_key', false);
+    telemetryMod.recordPluginStorageRead('day-planner', 'day_plan_2026-12-28', true); // dedupe check
+    telemetryMod.recordPluginRuntimeError('day-planner', 'SyntaxError: Unexpected token');
+    telemetryMod.recordPluginRuntimeError('day-planner', 'SyntaxError: Unexpected token'); // dedupe consecutive
+    const tel = telemetryMod.getPluginTelemetry('day-planner');
+    assert.ok(tel && tel.lastOpenedAt > 0);
+    assert.equal(tel.storageReads.length, 2, 'telemetry storageReads must dedupe by key');
+    assert.equal(tel.storageReads[0].key, 'day_plan_2026-12-28');
+    assert.equal(tel.storageReads[0].found, true);
+    assert.equal(tel.storageReads[1].found, false);
+    assert.equal(tel.recentErrors.length, 1, 'consecutive identical errors must dedupe');
+
+    // zest_plugin_get exposes runtimeTelemetry
+    const pGetWithTel = await btUnified.executeBuiltinTool(toolGet, { id: 'day-planner' }, zeroHubBtCtx);
+    const pGetWithTelJson = JSON.parse(pGetWithTel.text);
+    assert.ok(pGetWithTelJson.runtimeTelemetry, 'zest_plugin_get must include runtimeTelemetry');
+    assert.equal(pGetWithTelJson.runtimeTelemetry.storageReads.length, 2);
+
+    // host.ts storage.get records telemetry automatically
+    telemetryMod.clearPluginTelemetry('native-notes');
+    await hostMod.handlePluginCall(nativePlugin, 'storage.get', { key: 'items' }, zeroHubHostCtx);
+    await hostMod.handlePluginCall(nativePlugin, 'storage.get', { key: 'nonexistent' }, zeroHubHostCtx);
+    const nativeTel = telemetryMod.getPluginTelemetry('native-notes');
+    assert.equal(nativeTel.storageReads.find((r) => r.key === 'items')?.found, true);
+    assert.equal(nativeTel.storageReads.find((r) => r.key === 'nonexistent')?.found, false);
+
+    // buildSrcdoc.ts includes Zest UI Kit classes and upgraded probe metrics
+    const buildSrcdocMod = await import(pathToFileURL(buildSrcdocPath).href);
+    for (const cls of ['.z-page', '.z-card', '.z-hero', '.z-btn-primary', '.z-tabs', '.z-input', '.z-empty', '.z-num', '.z-check']) {
+      assert.ok(buildSrcdocMod.ZEST_UI_KIT_CSS.includes(cls), `ZEST_UI_KIT_CSS missing ${cls}`);
+    }
+    const probeSrcDoc = buildSrcdocMod.buildPluginSrcdoc(dayPlannerPlugin, 'dark', 'page', {
+      verifyProbe: true,
+      clickButtons: false,
+    });
+    assert.ok(probeSrcDoc.includes('.z-card'), 'srcDoc must inject Zest UI Kit');
+    assert.ok(probeSrcDoc.includes('visibleTextPreview'), 'probe must report visibleTextPreview');
+    assert.ok(probeSrcDoc.includes('overflowPx'), 'probe must report overflowPx');
+    assert.ok(probeSrcDoc.includes('tinyButtons'), 'probe must report tinyButtons');
+    assert.ok(probeSrcDoc.includes('lowContrastSamples'), 'probe must report lowContrastSamples');
+    assert.ok(probeSrcDoc.includes('var SHOULD_CLICK = false;'), 'clickButtons:false must disable clicks');
+
+    // Validate probe script parses as valid JS
+    const probeScriptRaw = buildSrcdocMod.buildVerifyProbeScript(false).replace(/<\/?script>/g, '');
+    assert.doesNotThrow(() => new Function(probeScriptRaw), 'verify probe script must be valid JS');
+
+    // createDryRunHostResponder: read-only real data + strict side-effect firewall
+    const initialSnap = { day_plan: [{ title: '药理学' }] };
+    const responder = verifier.createDryRunHostResponder(initialSnap);
+    assert.deepEqual(responder.handle('storage.get', { key: 'day_plan' }), [{ title: '药理学' }]);
+    assert.equal(responder.handle('storage.get', { key: 'wrong_key' }), null);
+    assert.deepEqual(responder.handle('storage.getAll', {}), initialSnap);
+    assert.equal(responder.handle('storage.set', { key: 'day_plan', value: [] }).dryRun, true);
+    assert.equal(responder.handle('notify', { title: 'hi' }).dryRun, true);
+    assert.equal(responder.handle('alarm.set', { hour: 8 }).dryRun, true);
+    assert.equal(responder.handle('ledger.add', { amount: 99 }).dryRun, true);
+    assert.equal(responder.handle('ask', { prompt: 'hi' }), '');
+    assert.deepEqual(initialSnap.day_plan, [{ title: '药理学' }], 'dry-run MUST NOT mutate initialStorage');
+    assert.ok(responder.getStorageReads().some((r) => r.key === 'day_plan' && r.found === true));
+    assert.ok(responder.getStorageReads().some((r) => r.key === 'wrong_key' && r.found === false));
+    for (const blockedName of ['storage.set', 'notify', 'alarm.set', 'ledger.add', 'ask']) {
+      assert.ok(responder.getBlockedCalls().includes(blockedName), `dry-run must record blocked ${blockedName}`);
+    }
+
+    // computeLayoutAuditFindings: clean, blank, severe overflow, warnings
+    const cleanAudit = verifier.computeLayoutAuditFindings({
+      hasContent: true, textLen: 120, visibleTextPreview: '今日安排 3 项', interactiveCount: 4, overflowPx: 0,
+      clippedLabels: [], tinyButtons: [], overlappingCount: 0, lowContrastSamples: [],
+    });
+    assert.equal(cleanAudit.errors.length, 0);
+    assert.equal(cleanAudit.warnings.length, 0);
+
+    const blankAudit = verifier.computeLayoutAuditFindings({ hasContent: false });
+    assert.ok(blankAudit.errors.some((e) => e.includes('空白')));
+
+    const severeOverflow = verifier.computeLayoutAuditFindings({ hasContent: true, overflowPx: 48 });
+    assert.ok(severeOverflow.errors.some((e) => e.includes('48px')));
+
+    const polishWarnings = verifier.computeLayoutAuditFindings({
+      hasContent: true,
+      overflowPx: 10,
+      clippedLabels: ['长标题'],
+      tinyButtons: ['关闭'],
+      overlappingCount: 2,
+      lowContrastSamples: ['隐身字'],
+    });
+    assert.equal(polishWarnings.errors.length, 0);
+    assert.equal(polishWarnings.warnings.length, 5, 'all 5 polish warning types must be reported');
+
+    // formatRenderSummaryForLlm
+    const summaryText = verifier.formatRenderSummaryForLlm({
+      ok: true,
+      stage: 'sandbox',
+      errors: [],
+      warnings: ['存在轻微横向溢出（10px），建议检查容器宽度与 padding。'],
+      renderSummary: {
+        visibleTextPreview: '09:00 自习：药理学',
+        textLen: 12,
+        interactiveCount: 2,
+        storageKeysRead: [{ key: 'day_plan_2026-12-28', found: true }, { key: 'old_k', found: false }],
+        blockedSideEffects: [],
+        overflowPx: 10,
+        clippedLabels: [],
+        tinyButtons: [],
+        overlappingCount: 0,
+        lowContrastSamples: [],
+      },
+    });
+    assert.ok(summaryText.includes('day_plan_2026-12-28(命中)'));
+    assert.ok(summaryText.includes('old_k(未命中)'));
+    assert.ok(summaryText.includes('09:00 自习：药理学'));
+    assert.ok(summaryText.includes('轻微横向溢出'));
+
+    // zest_plugin_inspect registered & routed in plugin_builder mode
+    assert.ok(uTools.some((t) => t.toolName === 'zest_plugin_inspect'), 'zest_plugin_inspect must be registered');
+    const pluginRoutedWithInspect = router.routeToolsForMode('plugin_builder', uTools);
+    assert.ok(pluginRoutedWithInspect.some((t) => t.toolName === 'zest_plugin_inspect'), 'plugin_builder must include zest_plugin_inspect');
+
+    // =========================================================================
+    // Proactive Reminders 2.0 (P1): Agenda + Planner + SDK Permission + Tools
+    // =========================================================================
+    localStorage.clear();
+    const agendaMod = await import(pathToFileURL(agendaPath).href);
+    const plannerMod = await import(pathToFileURL(plannerPath).href);
+
+    // 1. 'agenda' is a valid low-risk permission
+    assert.deepEqual(hubPlugins.sanitizePluginPermissions(['agenda']), ['agenda']);
+
+    // Use a fixed base time at 08:00 local time on 2026-12-28
+    const baseNow = new Date(2026, 11, 28, 8, 0, 0, 0).getTime();
+    const todayKey = '2026-12-28';
+    const mkTime = (h, m) => new Date(2026, 11, 28, h, m, 0, 0).getTime();
+
+    // 2. publishAgenda with HH:MM, ISO, bring, location, done filtering
+    const pubRes = agendaMod.publishAgenda(
+      'plugin:day-planner',
+      [
+        { title: '午饭', startTime: '11:30', note: '吃完回宿舍眯20分钟' },
+        { title: '分子病毒学实验', startTime: '13:30', location: '1215', bring: ['白大褂', '校园卡'] },
+        { title: '已完成晨跑', startTime: '07:00', done: true },
+        { title: '取快递', startTime: '2026-12-28T16:15:00+08:00', location: '东二门' },
+      ],
+      { source: 'plugin', label: '一日编排', now: baseNow }
+    );
+    assert.equal(pubRes.accepted, 3, 'done item must be filtered out');
+    assert.equal(pubRes.rejected, 1);
+
+    // 3. extractTimelineFromPluginData heuristic on legacy plugin storage
+    const legacyItems = agendaMod.extractTimelineFromPluginData(
+      'old-planner',
+      '旧编排',
+      {
+        settings: [{ title: '忽略设置', start: '09:00' }],
+        config: [{ title: '忽略配置', start: '10:00' }],
+        schedule: JSON.stringify([
+          { title: '药理复习', start: '19:00', end: '21:00' },
+          { title: '洗漱睡觉', time: '23:00' },
+        ]),
+        byDate: {
+          [todayKey]: [{ name: '组会', startTime: '14:00', room: 'A302' }],
+          '2025-01-01': [{ name: '陈年旧事', startTime: '10:00' }],
+        },
+      },
+      baseNow
+    );
+    assert.ok(legacyItems.some((i) => i.title === '药理复习'));
+    assert.ok(legacyItems.some((i) => i.title === '洗漱睡觉'));
+    assert.ok(legacyItems.some((i) => i.title === '组会' && i.location === 'A302'));
+    assert.ok(!legacyItems.some((i) => i.title.includes('忽略')));
+    assert.ok(!legacyItems.some((i) => i.title === '陈年旧事'));
+
+    // 4. parsePlanTimeframe
+    const tfToday18 = agendaMod.parsePlanTimeframe('今天 18:00', baseNow);
+    assert.equal(tfToday18, mkTime(18, 0));
+    const tfTomorrowAm = agendaMod.parsePlanTimeframe('明天上午', baseNow);
+    assert.equal(tfTomorrowAm, new Date(2026, 11, 29, 9, 0, 0, 0).getTime());
+    const tfTonight = agendaMod.parsePlanTimeframe('今晚', baseNow);
+    assert.equal(tfTonight, mkTime(20, 0));
+
+    // 5. collectAgenda dedupe + skip heuristic for already-published plugin
+    const collected = agendaMod.collectAgenda({
+      now: baseNow,
+      plugins: [
+        {
+          id: 'day-planner',
+          name: '一日编排',
+          data: { list: [{ title: '启发式重复项', startTime: '10:30' }] },
+        },
+        {
+          id: 'old-planner',
+          name: '旧编排',
+          data: { list: [{ title: '药理复习', startTime: '19:00' }] },
+        },
+      ],
+      calendarEvents: [
+        { id: 'c1', title: '分子病毒学实验', startMs: mkTime(13, 30), endMs: mkTime(15, 30), location: '实验楼1215' },
+      ],
+      plans: [
+        { id: 'pl1', title: '取快递', timeframe: '今天 16:20', note: '顺丰取件码6759', status: 'active', source: 'chat', createdAt: baseNow, updatedAt: baseNow },
+      ],
+    });
+    assert.ok(!collected.some((i) => i.title === '启发式重复项'), 'published plugin must not be heuristically double-scanned');
+    const labItem = collected.find((i) => i.title.includes('分子病毒学实验'));
+    assert.ok(labItem && labItem.bring?.includes('白大褂'), 'deduped item keeps richer fields');
+    const parcelItem = collected.find((i) => i.title === '取快递');
+    assert.ok(parcelItem && parcelItem.location === '东二门' && parcelItem.note?.includes('6759'), 'dedupe merges location and note');
+
+    // 6. proactivePlanner leadMinutesFor
+    const cfg = { ...plannerMod.DEFAULT_AUTO_REMIND_CONFIG };
+    assert.equal(plannerMod.leadMinutesFor({ id: '1', source: 'plan', title: '交报告', startAt: mkTime(20, 0), kind: 'deadline' }, cfg), 120);
+    assert.equal(plannerMod.leadMinutesFor({ id: '2', source: 'plugin', title: '实验', startAt: mkTime(13, 30), kind: 'event', location: '1215' }, cfg), 15);
+    assert.equal(plannerMod.leadMinutesFor({ id: '3', source: 'plugin', title: '午饭', startAt: mkTime(11, 30), kind: 'event' }, cfg), 10);
+
+    // 7. buildReminderTriggers: mute, manual dup, quiet hours, 15m merge, rate limits, urgent bypass
+    const triggers = plannerMod.buildReminderTriggers(
+      [
+        { id: 'm1', source: 'plugin', title: '喝水打卡', startAt: mkTime(9, 0), kind: 'event' },
+        { id: 'd1', source: 'plugin', title: '午饭', startAt: mkTime(11, 30), kind: 'event' },
+        { id: 'g1', source: 'plugin', title: '出门去A', startAt: mkTime(10, 0), kind: 'event' },
+        { id: 'g2', source: 'plugin', title: '签到B', startAt: mkTime(10, 10), kind: 'event' },
+        { id: 'r1', source: 'plugin', title: '看文献', startAt: mkTime(13, 0), kind: 'event' },
+        { id: 'r2', source: 'plugin', title: '写笔记', startAt: mkTime(13, 25), kind: 'event' },
+        { id: 'r3', source: 'plugin', title: '整理数据', startAt: mkTime(13, 45), kind: 'event' },
+        { id: 'u1', source: 'plan', title: '紧急提交报告', startAt: mkTime(13, 50), kind: 'deadline', priority: 'high' },
+        { id: 'q1', source: 'plugin', title: '夜宵', startAt: new Date(2026, 11, 28, 23, 50, 0, 0).getTime(), kind: 'event' },
+        { id: 'qu', source: 'plan', title: '零点截止作业', startAt: new Date(2026, 11, 29, 0, 30, 0, 0).getTime(), kind: 'deadline', priority: 'high' },
+      ],
+      { ...cfg, mutedKeywords: ['喝水'], maxPerHour: 2, maxPerDay: 12, mergeWindowMinutes: 15 },
+      {
+        now: baseNow,
+        existing: [{ id: 'manual-1', title: '吃午饭', dueAt: mkTime(11, 35), status: 'active' }],
+        quiet: { enabled: true, start: '23:30', end: '07:00' },
+      }
+    );
+    assert.ok(!triggers.some((t) => t.items.some((i) => i.title.includes('喝水'))), 'muted keyword must be skipped');
+    assert.ok(!triggers.some((t) => t.items.some((i) => i.title === '午饭')), 'manual duplicate must be skipped');
+    const mergedTrigger = triggers.find((t) => t.items.some((i) => i.title === '出门去A'));
+    assert.ok(mergedTrigger && mergedTrigger.items.length === 2, 'items within 15m must merge');
+    const nonUrgent13 = triggers.filter((t) => !t.urgent && t.fireAt >= mkTime(12, 40) && t.fireAt <= mkTime(14, 0));
+    assert.equal(nonUrgent13.length, 2, 'maxPerHour=2 must cap non-urgent triggers');
+    assert.ok(triggers.some((t) => t.items.some((i) => i.title === '整理数据')), 'overflow non-urgent item must be merged into previous trigger');
+    assert.ok(triggers.some((t) => t.urgent && t.items.some((i) => i.title === '紧急提交报告')), 'urgent trigger bypasses hourly limit');
+    assert.ok(!triggers.some((t) => t.items.some((i) => i.title === '夜宵')), 'non-urgent trigger in quiet hours must be dropped');
+    assert.ok(triggers.some((t) => t.items.some((i) => i.title === '零点截止作业')), 'urgent/deadline bypasses quiet hours');
+
+    // 8. templateTriggerCopy
+    const singleCopy = plannerMod.templateTriggerCopy(
+      {
+        key: 'k1',
+        fireAt: mkTime(16, 0),
+        urgent: false,
+        items: [{ id: 'p1', source: 'plugin', title: '取快递', startAt: mkTime(16, 15), kind: 'event', location: '东二门', bring: ['手机'] }],
+      },
+      { pickupHints: ['顺丰取件码 6759'] }
+    );
+    assert.ok(singleCopy.title.includes('取快递'));
+    assert.ok(singleCopy.body.includes('东二门') && singleCopy.body.includes('手机') && singleCopy.body.includes('6759'));
+
+    const multiCopy = plannerMod.templateTriggerCopy(mergedTrigger);
+    assert.ok(multiCopy.title.includes('出门去A') && multiCopy.title.includes('签到B'));
+
+    // 9. Tools registered, routed, and dry-run verifier handles agenda.*
+    for (const toolName of ['zest_agenda_today', 'zest_agenda_publish', 'zest_proactive_tune']) {
+      assert.ok(uTools.some((t) => t.toolName === toolName), `${toolName} must be registered`);
+    }
+    const chatRoutedAgenda = router.routeToolsForMode('chat', uTools);
+    assert.ok(chatRoutedAgenda.some((t) => t.toolName === 'zest_agenda_today'));
+    assert.ok(chatRoutedAgenda.some((t) => t.toolName === 'zest_proactive_tune'));
+    const dataOpsMode = router.classifyAgentMode('看看我的今日安排并少提醒点喝水');
+    assert.equal(dataOpsMode, 'data_ops');
+    const dataOpsRouted = router.routeToolsForMode(dataOpsMode, uTools);
+    assert.ok(dataOpsRouted.some((t) => t.toolName === 'zest_agenda_publish'));
+    assert.ok(router.routeToolsForMode('plugin_builder', uTools).some((t) => t.toolName === 'zest_agenda_today'));
+
+    const dryRun = verifier.createDryRunHostResponder({});
+    assert.deepEqual(dryRun.handle('agenda.list'), []);
+    assert.equal(dryRun.handle('agenda.publish', { items: [] }).dryRun, true);
+    assert.equal(dryRun.handle('agenda.clear').dryRun, true);
+    assert.ok(dryRun.getBlockedCalls().includes('agenda.publish'));
+    assert.ok(dryRun.getBlockedCalls().includes('agenda.clear'));
+
+    // =========================================================================
+    // Proactive Reminders 2.0 (P2-P4): BehaviorLog, Habits, Phase Check, Report
+    // =========================================================================
+    localStorage.clear();
+    const behMod = await import(pathToFileURL(behaviorLogPath).href);
+    const habitMod = await import(pathToFileURL(habitMinerPath).href);
+    const weeklyMod = await import(pathToFileURL(weeklyReportPath).href);
+
+    // 10. normalizeTopic strips reminder/phase prefixes cleanly
+    assert.equal(behMod.normalizeTopic('10 分钟后：喝水'), '喝水');
+    assert.equal(behMod.normalizeTopic('上一段「药理复习」做完了吗？'), '药理复习');
+    assert.equal(behMod.normalizeTopic('提醒：13:20 出门去实验室'), '出门去实验室');
+
+    // 11. recordBehaviorEvent dedupe & computeLeadAdjustment & cooldown & tone
+    const tBase = new Date(2026, 11, 28, 12, 0, 0, 0).getTime();
+    assert.ok(behMod.recordBehaviorEvent({ type: 'reminder_snooze', title: '午睡', at: tBase - 3 * 86400_000 }));
+    assert.equal(behMod.recordBehaviorEvent({ type: 'reminder_snooze', title: '午睡', at: tBase - 3 * 86400_000 + 20_000 }), null, '60s dedupe');
+    behMod.recordBehaviorEvent({ type: 'reminder_snooze', title: '午睡', at: tBase - 2 * 86400_000 });
+    behMod.recordBehaviorEvent({ type: 'reminder_snooze', title: '午睡', at: tBase - 1 * 86400_000 });
+    assert.equal(behMod.computeLeadAdjustment('午睡', behMod.getBehaviorEvents(14, tBase), tBase), -15);
+
+    // 3 consecutive dismisses -> cooldown; 1 done resets
+    behMod.recordBehaviorEvent({ type: 'reminder_dismiss', title: '拉伸运动', at: tBase - 3000_000 });
+    behMod.recordBehaviorEvent({ type: 'reminder_dismiss', title: '拉伸运动', at: tBase - 2000_000 });
+    behMod.recordBehaviorEvent({ type: 'reminder_dismiss', title: '拉伸运动', at: tBase - 1000_000 });
+    assert.deepEqual(behMod.getConsecutiveDismissTopics(behMod.getBehaviorEvents(14, tBase), tBase), ['拉伸运动']);
+    assert.deepEqual(behMod.consumeNewCooldownNotices(['拉伸运动'], tBase), ['拉伸运动']);
+    assert.deepEqual(behMod.consumeNewCooldownNotices(['拉伸运动'], tBase + 1000), [], 'notice fires once per 7 days');
+    behMod.recordBehaviorEvent({ type: 'reminder_done', title: '拉伸运动', at: tBase });
+    assert.deepEqual(behMod.getConsecutiveDismissTopics(behMod.getBehaviorEvents(14, tBase), tBase + 1000), []);
+
+    // tone state: recent snoozes -> procrastinating
+    behMod.recordBehaviorEvent({ type: 'reminder_snooze', title: '写报告', at: tBase - 30 * 60_000 });
+    behMod.recordBehaviorEvent({ type: 'reminder_snooze', title: '写报告', at: tBase - 10 * 60_000 });
+    assert.equal(behMod.computeUserToneState('写报告', behMod.getBehaviorEvents(14, tBase), tBase), 'procrastinating');
+
+    // 12. phaseShift + phaseCheck + leadAdjustments + autoCooldownTopics + rain hint
+    const shift = behMod.applyPhaseShift(mkTime(13, 0), 15, '实验准备', mkTime(12, 30));
+    assert.equal(shift.shiftMinutes, 15);
+    const p2Triggers = plannerMod.buildReminderTriggers(
+      [
+        { id: 'ph1', source: 'plugin', title: '药理复习', startAt: mkTime(13, 0), endAt: mkTime(14, 0), kind: 'event' },
+        { id: 'ph2', source: 'plugin', title: '实验课', startAt: mkTime(14, 20), kind: 'event', location: '1215' },
+        { id: 'cd1', source: 'plugin', title: '拉伸运动', startAt: mkTime(15, 0), kind: 'event' },
+        { id: 'dl1', source: 'plan', title: '交报告', startAt: mkTime(20, 0), kind: 'deadline', priority: 'high' },
+      ],
+      cfg,
+      {
+        now: mkTime(12, 0),
+        autoCooldownTopics: ['拉伸运动'],
+        leadAdjustments: { 药理复习: -5 },
+        phaseShift: { afterMs: mkTime(13, 0), shiftMinutes: 15 },
+        normalizeTopicFn: behMod.normalizeTopic,
+      }
+    );
+    assert.ok(!p2Triggers.some((t) => t.items.some((i) => i.title === '拉伸运动')), 'cooldown topic must be skipped');
+    const shiftedStart = p2Triggers.find((t) => !t.isPhaseCheck && t.items[0].title === '药理复习');
+    // 13:00 + 15m shift = 13:15; lead 10 - 5 = 5m -> fireAt 13:10
+    assert.equal(shiftedStart.fireAt, mkTime(13, 10));
+    const dlTrigger = p2Triggers.find((t) => t.items[0].title === '交报告');
+    // deadline is NOT shifted by phaseShift (20:00 - 120m = 18:00)
+    assert.equal(dlTrigger.fireAt, mkTime(18, 0));
+    const phaseCheck = p2Triggers.find((t) => t.isPhaseCheck);
+    assert.ok(phaseCheck && phaseCheck.key.startsWith('phase-'));
+    // 14:00 + 15m shift = 14:15
+    assert.equal(phaseCheck.fireAt, mkTime(14, 15));
+    const phaseCopy = plannerMod.templateTriggerCopy(phaseCheck);
+    assert.ok(phaseCopy.title.includes('药理复习') && phaseCopy.body.includes('顺延15分'));
+    const rainCopy = plannerMod.templateTriggerCopy(
+      { key: 'rk', fireAt: mkTime(14, 20), urgent: false, items: [{ id: 'x', source: 'plugin', title: '实验课', startAt: mkTime(14, 35), kind: 'event', location: '1215' }] },
+      { weatherRain: true }
+    );
+    assert.ok(rainCopy.body.includes('带伞'));
+
+    // 13. habitMiner: cluster >= 3 distinct weekday days within ±30m, skip existing, materialize
+    const mon = new Date(2026, 11, 21, 13, 20, 0, 0).getTime(); // Monday
+    const mineEvents = [
+      { id: 'h1', type: 'agenda_event', at: mon, minuteOfDay: 13 * 60 + 20, dayOfWeek: 1, title: '去实验室', topic: '去实验室' },
+      { id: 'h2', type: 'agenda_event', at: mon + 86400_000, minuteOfDay: 13 * 60 + 30, dayOfWeek: 2, title: '去实验室', topic: '去实验室' },
+      { id: 'h3', type: 'agenda_event', at: mon + 2 * 86400_000, minuteOfDay: 13 * 60 + 10, dayOfWeek: 3, title: '去实验室', topic: '去实验室' },
+      { id: 'h4', type: 'agenda_event', at: mon + 3 * 86400_000, minuteOfDay: 13 * 60 + 22, dayOfWeek: 4, title: '去实验室', topic: '去实验室' },
+      { id: 's1', type: 'agenda_event', at: mon, minuteOfDay: 9 * 60, dayOfWeek: 1, title: '偶尔的事', topic: '偶尔的事' },
+    ];
+    const cands = habitMod.mineHabitCandidates(mineEvents, [], mon + 4 * 86400_000);
+    assert.equal(cands.length, 1);
+    assert.equal(cands[0].topic, '去实验室');
+    assert.equal(cands[0].repeat, 'weekdays');
+    assert.equal(cands[0].distinctDays, 4);
+    const matItems = habitMod.buildHabitAgendaInputs(
+      [{ id: 'hr1', title: '去实验室', topic: '去实验室', time: '13:20', repeat: 'weekdays', leadMinutes: 15, status: 'confirmed', confidence: 0.9, occurrences: 4, createdAt: mon, updatedAt: mon }],
+      mon
+    );
+    assert.equal(matItems.length, 2, 'Monday + Tuesday should materialize');
+    const satMat = habitMod.buildHabitAgendaInputs(
+      [{ id: 'hr1', title: '去实验室', topic: '去实验室', time: '13:20', repeat: 'weekdays', leadMinutes: 15, status: 'confirmed', confidence: 0.9, occurrences: 4, createdAt: mon, updatedAt: mon }],
+      new Date(2026, 11, 26, 8, 0, 0, 0).getTime() // Saturday
+    );
+    assert.equal(satMat.length, 0, 'Saturday + Sunday skipped for weekdays habit');
+
+    // 14. weeklyReport stats & fallback
+    const wStats = weeklyMod.buildWeeklyStats(
+      [
+        { id: 'w1', type: 'reminder_done', at: tBase - 86400_000, minuteOfDay: 10 * 60, dayOfWeek: 6, topic: '药理复习' },
+        { id: 'w2', type: 'reminder_done', at: tBase - 2 * 86400_000, minuteOfDay: 10 * 60 + 20, dayOfWeek: 5, topic: '药理复习' },
+        { id: 'w3', type: 'reminder_snooze', at: tBase - 86400_000, minuteOfDay: 23 * 60, dayOfWeek: 6, topic: '睡觉' },
+      ],
+      [{ id: 'hr1', title: '去实验室', topic: '去实验室', time: '13:20', repeat: 'weekdays', leadMinutes: 15, status: 'confirmed', confidence: 0.9, occurrences: 4, createdAt: mon, updatedAt: mon }],
+      tBase
+    );
+    assert.equal(wStats.completionRate, 67);
+    assert.equal(wStats.confirmedHabitsCount, 1);
+    const wFallback = weeklyMod.formatWeeklyReportFallback(wStats);
+    assert.ok(wFallback.includes('67%') && wFallback.includes('药理复习') && wFallback.includes('睡觉'));
+
+    // 15. habit tools registered & routed
+    assert.ok(uTools.some((t) => t.toolName === 'zest_habit_list'));
+    assert.ok(uTools.some((t) => t.toolName === 'zest_habit_manage'));
+    assert.ok(router.routeToolsForMode('chat', uTools).some((t) => t.toolName === 'zest_habit_list'));
+    assert.equal(router.classifyAgentMode('帮我把后面顺延15分钟再发周报'), 'data_ops');
 
     console.log('ALL_UNIT_TESTS_PASSED');
   } finally {

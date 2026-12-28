@@ -14,10 +14,10 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     baseUrl: 'https://api.deepseek.com/v1',
     keyPlaceholder: 'sk-...',
     keyGuideUrl: 'https://platform.deepseek.com/api_keys',
-    description: '高性价比中文对话与工具调用首选，推理能力强',
+    description: 'DeepSeek V4.1 Flash 极速多模态 / V4 Pro 旗舰推理与写小程序首选',
     models: [
-      { id: 'deepseek-chat', name: 'DeepSeek V3', supportsTools: true, recommended: true, note: '日常聊天 / MCP 首选' },
-      { id: 'deepseek-reasoner', name: 'DeepSeek R1', reasoning: true, note: '深度思考' },
+      { id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', supportsVision: true, supportsTools: true, reasoning: true, recommended: true, note: '极速多模态看图 · 1M 上下文 · 日常主力' },
+      { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', supportsTools: true, reasoning: true, recommended: true, note: '旗舰推理 · 复杂 Agent / 写小程序首选' },
     ],
   },
   {
@@ -27,13 +27,12 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     keyPlaceholder: 'sk-...',
     keyGuideUrl: 'https://bailian.console.aliyun.com/',
-    description: '国内访问快，对话与 Qwen-VL 视觉定位都很稳',
+    description: '国内访问快，Qwen3.6 全系多模态与推理表现稳',
     models: [
-      { id: 'qwen-plus', name: 'Qwen Plus', supportsTools: true, recommended: true, note: '均衡主力' },
-      { id: 'qwen-max', name: 'Qwen Max', supportsTools: true, note: '最强对话' },
-      { id: 'qwen-turbo', name: 'Qwen Turbo', supportsTools: true, note: '极速省钱' },
-      { id: 'qwen2.5-vl-72b-instruct', name: 'Qwen2.5-VL 72B', supportsVision: true, recommended: true, note: '视觉看屏推荐' },
-      { id: 'qwen-vl-max', name: 'Qwen VL Max', supportsVision: true, note: '旗舰多模态' },
+      { id: 'qwen3.6-plus', name: 'Qwen 3.6 Plus', supportsVision: true, supportsTools: true, reasoning: true, recommended: true, note: '多模态旗舰主力' },
+      { id: 'qwen3.6-max-preview', name: 'Qwen 3.6 Max', supportsTools: true, reasoning: true, note: '最强推理与编程' },
+      { id: 'qwen3.6-flash', name: 'Qwen 3.6 Flash', supportsVision: true, supportsTools: true, note: '极速高性价比' },
+      { id: 'qwen-plus', name: 'Qwen Plus', supportsTools: true, note: '兼容别名' },
     ],
   },
   {
@@ -43,12 +42,12 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
     keyPlaceholder: 'xxx.xxx',
     keyGuideUrl: 'https://open.bigmodel.cn/usercenter/apikeys',
-    description: '原生支持 AutoGLM 手机代操作专用模型，免费额度友好',
+    description: 'GLM-5.3 强推理 Agent 与原生 AutoGLM 手机代操作专用模型',
     models: [
-      { id: 'glm-4.5', name: 'GLM-4.5', supportsTools: true, recommended: true, note: '旗舰对话' },
-      { id: 'glm-4-flash', name: 'GLM-4 Flash', supportsTools: true, note: '免费高速' },
+      { id: 'glm-5.3', name: 'GLM-5.3', supportsTools: true, reasoning: true, recommended: true, note: '旗舰推理与 Agent' },
+      { id: 'glm-5.3-flash', name: 'GLM-5.3 Flash', supportsTools: true, reasoning: true, recommended: true, note: '高速省钱' },
+      { id: 'glm-5', name: 'GLM-5', supportsTools: true, reasoning: true, note: '通用主力' },
       { id: 'autoglm-phone', name: 'AutoGLM Phone', supportsVision: true, isGuiSpecialist: true, recommended: true, note: '手机代操作专用' },
-      { id: 'glm-4v-plus', name: 'GLM-4V Plus', supportsVision: true, note: '通用视觉' },
     ],
   },
   {
@@ -58,10 +57,10 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
     keyPlaceholder: 'ark-api-key',
     keyGuideUrl: 'https://console.volcengine.com/ark',
-    description: '国内低延迟，支持豆包旗舰与 UI-TARS 视觉操控模型',
+    description: '国内低延迟，支持豆包 Seed 2.1 旗舰与 UI-TARS 视觉操控模型',
     models: [
-      { id: 'doubao-seed-1-6-250615', name: 'Doubao 1.6', supportsVision: true, supportsTools: true, recommended: true, note: '多模态 + 工具' },
-      { id: 'doubao-1-5-pro-32k-250115', name: 'Doubao 1.5 Pro', supportsTools: true, note: '稳定中文对话' },
+      { id: 'doubao-seed-2-1-pro-260915', name: 'Doubao Seed 2.1 Pro', supportsVision: true, supportsTools: true, reasoning: true, recommended: true, note: '多模态旗舰 · 1M 上下文' },
+      { id: 'doubao-seed-2-1-lite-260915', name: 'Doubao Seed 2.1 Lite', supportsVision: true, supportsTools: true, reasoning: true, note: '轻量高速' },
       { id: 'doubao-1-5-ui-tars-250428', name: 'UI-TARS 1.5', supportsVision: true, isGuiSpecialist: true, recommended: true, note: 'GUI 定位专用' },
     ],
   },
@@ -72,11 +71,11 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     baseUrl: 'https://api.moonshot.cn/v1',
     keyPlaceholder: 'sk-...',
     keyGuideUrl: 'https://platform.moonshot.cn/console/api-keys',
-    description: '长上下文与自然口语风格优秀',
+    description: '原生多模态长上下文 Agent 与自然中文表达',
     models: [
-      { id: 'kimi-k2-0711-preview', name: 'Kimi K2', supportsTools: true, recommended: true, note: '工具调用很稳' },
-      { id: 'moonshot-v1-auto', name: 'Moonshot v1 Auto', supportsTools: true, note: '自动长度' },
-      { id: 'moonshot-v1-8k-vision-preview', name: 'Moonshot Vision', supportsVision: true, note: '看图识别' },
+      { id: 'kimi-k3.1-pro', name: 'Kimi K3.1 Pro', supportsVision: true, supportsTools: true, reasoning: true, recommended: true, note: '旗舰视觉 Agent' },
+      { id: 'kimi-k3.1-pro-highspeed', name: 'Kimi K3.1 Pro Fast', supportsVision: true, supportsTools: true, reasoning: true, note: '高速版' },
+      { id: 'kimi-k2.5', name: 'Kimi K2.5', supportsVision: true, supportsTools: true, reasoning: true, note: '稳定均衡' },
     ],
   },
   {
@@ -86,11 +85,12 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     baseUrl: 'https://api.siliconflow.cn/v1',
     keyPlaceholder: 'sk-...',
     keyGuideUrl: 'https://cloud.siliconflow.cn/account/ak',
-    description: '一站式聚合 DeepSeek / Qwen-VL 开源模型，注册常送额度',
+    description: '一站式聚合 DeepSeek V4 / Qwen3 开源旗舰',
     models: [
-      { id: 'deepseek-ai/DeepSeek-V3', name: 'DeepSeek V3', supportsTools: true, recommended: true },
-      { id: 'Qwen/Qwen2.5-VL-72B-Instruct', name: 'Qwen2.5-VL 72B', supportsVision: true, recommended: true, note: '看屏推荐' },
-      { id: 'Qwen/Qwen2.5-72B-Instruct', name: 'Qwen2.5 72B', supportsTools: true },
+      { id: 'deepseek-ai/DeepSeek-V4-Pro', name: 'DeepSeek V4 Pro', supportsTools: true, reasoning: true, recommended: true, note: '复杂工程主力' },
+      { id: 'deepseek-ai/DeepSeek-V4.1-Flash', name: 'DeepSeek V4.1 Flash', supportsVision: true, supportsTools: true, reasoning: true, recommended: true, note: '极速多模态' },
+      { id: 'Qwen/Qwen3-Coder-480B-A35B-Instruct', name: 'Qwen3 Coder 480B', supportsTools: true, note: '编程专精' },
+      { id: 'Qwen/Qwen3-VL-32B-Instruct', name: 'Qwen3-VL 32B', supportsVision: true, supportsTools: true, note: '看屏推荐' },
     ],
   },
   {
@@ -100,11 +100,11 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     baseUrl: 'https://api.openai.com/v1',
     keyPlaceholder: 'sk-proj-...',
     keyGuideUrl: 'https://platform.openai.com/api-keys',
-    description: 'GPT-4o / GPT-4.1 原生多模态与强工具调用',
+    description: 'GPT-6 全系原生多模态与强 Agentic 编程',
     models: [
-      { id: 'gpt-4.1-mini', name: 'GPT-4.1 Mini', supportsVision: true, supportsTools: true, recommended: true, note: '快而准' },
-      { id: 'gpt-4o', name: 'GPT-4o', supportsVision: true, supportsTools: true, note: '全能多模态' },
-      { id: 'gpt-4.1', name: 'GPT-4.1', supportsVision: true, supportsTools: true },
+      { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', supportsVision: true, supportsTools: true, reasoning: true, recommended: true, note: '旗舰推理与编程' },
+      { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', supportsVision: true, supportsTools: true, reasoning: true, recommended: true, note: '均衡主力' },
+      { id: 'gpt-6-luna', name: 'GPT-6 Luna', supportsVision: true, supportsTools: true, note: '极速轻量' },
     ],
   },
   {
@@ -114,10 +114,11 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     keyPlaceholder: 'AIza...',
     keyGuideUrl: 'https://aistudio.google.com/apikey',
-    description: 'Gemini 2.5 Flash 免费额度大、视觉与速度极佳',
+    description: 'Gemini 4 / 3.8 Flash 原生多模态、高速度与强推理',
     models: [
-      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', supportsVision: true, supportsTools: true, recommended: true, note: '多模态极速' },
-      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', supportsVision: true, supportsTools: true, reasoning: true, note: '旗舰推理' },
+      { id: 'gemini-4-argon', name: 'Gemini 4 Argon', supportsVision: true, supportsTools: true, reasoning: true, recommended: true, note: '旗舰重推理与 Agent' },
+      { id: 'gemini-4-neon', name: 'Gemini 4 Neon', supportsVision: true, supportsTools: true, reasoning: true, note: '高速强编程' },
+      { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', supportsVision: true, supportsTools: true, reasoning: true, recommended: true, note: '日常极速多模态' },
     ],
   },
   {
@@ -127,12 +128,13 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     baseUrl: 'https://openrouter.ai/api/v1',
     keyPlaceholder: 'sk-or-v1-...',
     keyGuideUrl: 'https://openrouter.ai/keys',
-    description: '一个 Key 畅用 Claude / GPT / Gemini / Qwen / DeepSeek',
+    description: '一个 Key 畅用 Claude 5 / GPT-6 / Gemini 4 / DeepSeek V4',
     models: [
-      { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', supportsVision: true, supportsTools: true, recommended: true },
-      { id: 'google/gemini-2.5-flash', name: 'Gemini 2.5 Flash', supportsVision: true, supportsTools: true },
-      { id: 'openai/gpt-4.1-mini', name: 'GPT-4.1 Mini', supportsVision: true, supportsTools: true },
-      { id: 'deepseek/deepseek-chat-v3-0324', name: 'DeepSeek V3', supportsTools: true },
+      { id: 'anthropic/claude-sonnet-5-6', name: 'Claude Sonnet 5.6', supportsVision: true, supportsTools: true, reasoning: true, recommended: true, note: '均衡主力' },
+      { id: 'anthropic/claude-fable-5-2', name: 'Claude Fable 5.2', supportsVision: true, supportsTools: true, reasoning: true, note: '顶级编程推理' },
+      { id: 'openai/gpt-6.3-astra', name: 'GPT-6.3 Astra', supportsVision: true, supportsTools: true, reasoning: true },
+      { id: 'google/gemini-4-argon', name: 'Gemini 4 Argon', supportsVision: true, supportsTools: true, reasoning: true },
+      { id: 'deepseek/deepseek-v4-pro', name: 'DeepSeek V4 Pro', supportsTools: true, reasoning: true },
     ],
   },
   {
@@ -171,6 +173,19 @@ export function detectPhoneProtocol(modelId: string, hint: PhoneAgentProtocol = 
   return 'som';
 }
 
+const LEGACY_MODEL_ALIASES: Record<string, Record<string, string>> = {
+  deepseek: {
+    'deepseek-chat': 'deepseek-flash',
+    'deepseek-reasoner': 'deepseek-v4-pro',
+    'deepseek-v4-flash': 'deepseek-flash',
+  },
+};
+
+function migrateModelId(providerId: string, modelId: string): string {
+  const clean = (modelId || '').trim();
+  return LEGACY_MODEL_ALIASES[providerId]?.[clean] || clean;
+}
+
 export function resolveActiveChatLlm(settings: CcaSettings): LlmRuntimeConfig | null {
   const providerId = settings.activeProviderId || 'deepseek';
   if (providerId === 'custom') {
@@ -185,11 +200,14 @@ export function resolveActiveChatLlm(settings: CcaSettings): LlmRuntimeConfig | 
       model,
       supportsVision: true,
       supportsTools: true,
+      reasoning: /pro|reasoner|think|r1|v4|glm-5|gpt-6|gemini-4|claude|k3|seed-2/i.test(model),
+      reasoningEffort: settings.reasoningEffort || 'auto',
     };
   }
   const preset = getProviderPreset(providerId);
   const apiKey = (settings.providerKeys?.[providerId] || '').trim();
-  const model = (settings.activeModelId || preset.models[0]?.id || '').trim();
+  const rawModel = (settings.activeModelId || preset.models[0]?.id || '').trim();
+  const model = migrateModelId(preset.id, rawModel);
   if (!apiKey || !model) return null;
   const meta = preset.models.find((m) => m.id === model);
   return {
@@ -200,6 +218,8 @@ export function resolveActiveChatLlm(settings: CcaSettings): LlmRuntimeConfig | 
     model,
     supportsVision: meta?.supportsVision,
     supportsTools: meta?.supportsTools !== false,
+    reasoning: meta?.reasoning ?? /pro|reasoner|think|r1|v4|glm-5|gpt-6|gemini-4|claude|k3|seed-2/i.test(model),
+    reasoningEffort: settings.reasoningEffort || 'auto',
   };
 }
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Wrench, X } from 'lucide-react';
 import type {
   CapturedEvent,
   InstalledPlugin,
@@ -10,6 +11,7 @@ import type {
 import { buildPluginSrcdoc } from './buildSrcdoc';
 import { subscribeBusEvent } from './capabilityBus';
 import { handlePluginCall, type PluginChatOptions } from './host';
+import { recordPluginOpened, recordPluginRuntimeError } from './telemetry';
 
 export interface HostPushEvent {
   event: string;
@@ -64,6 +66,12 @@ export const PluginFrame: React.FC<PluginFrameProps> = ({
 }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [height, setHeight] = useState(84);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRuntimeError(null);
+    recordPluginOpened(plugin.id);
+  }, [plugin.id, plugin.version, plugin.updatedAt]);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -107,6 +115,22 @@ export const PluginFrame: React.FC<PluginFrameProps> = ({
   useEffect(() => {
     const unsubBus = subscribeBusEvent('*', (busEv) => {
       const curPlugin = pluginRef.current;
+      if (busEv.topic === 'plugin.data.changed') {
+        const payload = (
+          busEv.payload && typeof busEv.payload === 'object' ? busEv.payload : {}
+        ) as { pluginId?: string; sourcePluginId?: string };
+        if (payload.pluginId && payload.pluginId !== curPlugin.id) return;
+        if (busEv.source === 'plugin' && payload.sourcePluginId === curPlugin.id) return;
+        const win = iframeRef.current?.contentWindow;
+        if (!win) return;
+        try {
+          win.postMessage({ __cca: 1, type: 'event', event: 'plugin.data.changed', payload: busEv.payload }, '*');
+          win.postMessage({ __cca: 1, type: 'event', event: 'pluginData', payload: busEv.payload }, '*');
+        } catch {
+          // Ignore disposed iframe
+        }
+        return;
+      }
       // Always deliver domain changes for modules the plugin has permission to read,
       // or explicit plugins.bridge events when approved.
       if (busEv.topic === 'plugins.changed') {
@@ -152,7 +176,16 @@ export const PluginFrame: React.FC<PluginFrameProps> = ({
       const win = iframeRef.current?.contentWindow;
       if (!win || ev.source !== win) return;
       const data = ev.data;
-      if (!data || data.__cca !== 1 || typeof data.method !== 'string') return;
+      if (!data || data.__cca !== 1) return;
+      if (data.type === 'runtime_error') {
+        const msg = String(data.message || '插件脚本运行出错');
+        const loc = data.line ? ` (line ${data.line}${data.col ? `:${data.col}` : ''})` : '';
+        const fullErr = `${msg}${loc}`;
+        recordPluginRuntimeError(pluginRef.current.id, fullErr);
+        setRuntimeError(fullErr);
+        return;
+      }
+      if (typeof data.method !== 'string') return;
 
       const reply = (payload: { result?: unknown; error?: string }) => {
         try {
@@ -204,7 +237,7 @@ export const PluginFrame: React.FC<PluginFrameProps> = ({
     return () => window.removeEventListener('message', listener);
   }, [mode]);
 
-  return (
+  const iframeEl = (
     <iframe
       ref={iframeRef}
       title={plugin.name}
@@ -231,5 +264,46 @@ export const PluginFrame: React.FC<PluginFrameProps> = ({
             }
       }
     />
+  );
+
+  if (!runtimeError) return iframeEl;
+
+  return (
+    <div className={mode === 'page' ? 'flex flex-col flex-1 min-h-0 h-full relative' : 'flex flex-col relative'}>
+      {iframeEl}
+      <div
+        className="mx-3 mb-3 px-3 py-2.5 rounded-2xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] text-[var(--danger)] text-[12px] flex items-center gap-2 shrink-0"
+        style={mode === 'page' ? { marginBottom: 'calc(12px + var(--safe-bottom))' } : undefined}
+      >
+        <AlertTriangle size={15} className="shrink-0" />
+        <span className="min-w-0 flex-1 truncate" title={runtimeError}>
+          {runtimeError}
+        </span>
+        {onSendChat && (
+          <button
+            type="button"
+            className="px-2.5 py-1 rounded-full bg-[var(--danger)] text-white border-0 text-[11.5px] font-medium flex items-center gap-1 shrink-0"
+            onClick={() => {
+              const errSnap = runtimeError.slice(0, 240);
+              setRuntimeError(null);
+              onSendChat(
+                `请帮我修复本地插件「${plugin.name}」(id=${plugin.id})：运行时报错「${errSnap}」。请先调用 zest_plugin_get 查看源码，优先使用 zest_plugin_patch 局部修复并通过沙箱自检。`
+              );
+            }}
+          >
+            <Wrench size={11} />
+            一键修复
+          </button>
+        )}
+        <button
+          type="button"
+          aria-label="关闭错误提示"
+          className="w-6 h-6 rounded-full bg-transparent border-0 text-[var(--danger)] flex items-center justify-center shrink-0"
+          onClick={() => setRuntimeError(null)}
+        >
+          <X size={13} />
+        </button>
+      </div>
+    </div>
   );
 };

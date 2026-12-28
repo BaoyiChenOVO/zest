@@ -63,6 +63,32 @@ export const CCA_SDK_SOURCE = `
     else entry.resolve(d.result);
   });
 
+  window.addEventListener('error', function (ev) {
+    try {
+      parent.postMessage({
+        __cca: 1,
+        type: 'runtime_error',
+        message: String((ev && ev.message) || '脚本运行错误'),
+        line: ev && ev.lineno ? ev.lineno : 0,
+        col: ev && ev.colno ? ev.colno : 0
+      }, '*');
+    } catch (e) {}
+  });
+
+  window.addEventListener('unhandledrejection', function (ev) {
+    try {
+      var reason = ev && ev.reason;
+      var msg = reason && reason.message ? reason.message : String(reason || '未处理的异步错误');
+      parent.postMessage({
+        __cca: 1,
+        type: 'runtime_error',
+        message: msg,
+        line: 0,
+        col: 0
+      }, '*');
+    } catch (e) {}
+  });
+
   var meta = window.__CCA_META__ || { theme: 'dark', plugin: {} };
 
   function mergeOpts(base, opts) {
@@ -117,6 +143,11 @@ export const CCA_SDK_SOURCE = `
       complete: function (id) { return call('plans.complete', { id: String(id || '') }); },
       delete: function (id) { return call('plans.delete', { id: String(id || '') }); }
     },
+    agenda: {
+      list: function () { return call('agenda.list', {}); },
+      publish: function (items, opts) { return call('agenda.publish', mergeOpts({ items: Array.isArray(items) ? items : [] }, opts)); },
+      clear: function () { return call('agenda.clear', {}); }
+    },
     pickups: {
       list: function () { return call('pickups.list', {}); },
       add: function (opts) { return call('pickups.add', opts || {}); },
@@ -146,6 +177,9 @@ export const CCA_SDK_SOURCE = `
       emit: function (topic, payload, opts) { return call('plugins.emit', mergeOpts({ topic: String(topic || ''), payload: payload }, opts)); }
     },
     toast: function (text) { return call('toast', { text: String(text || '') }); },
+    ui: {
+      toast: function (text) { return call('toast', { text: String(text || '') }); }
+    },
     ask: function (prompt) { return call('ask', { prompt: String(prompt || '') }); },
     notify: function (opts) { return call('notify', opts || {}); },
     openLink: function (url, fallbackUrl) { return call('openLink', { url: String(url || ''), fallbackUrl: fallbackUrl }); },

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, Check, ListChecks, Plus, RefreshCw, RotateCcw, X } from 'lucide-react';
+import { Bell, Check, ChevronDown, ListChecks, MessageCircle, Plus, RefreshCw, RotateCcw, X } from 'lucide-react';
 import type {
   BriefingItem,
   BuiltinPluginMeta,
@@ -23,6 +23,8 @@ interface FeedViewProps {
   reminders: ProactiveReminder[];
   onCompleteReminder: (id: string, isRecurring?: boolean) => void;
   onDeleteReminder: (id: string) => void;
+  completedCalendarKeys?: string[];
+  onCompleteCalendarEvent?: (calKey: string) => void;
   plans: PlanItem[];
   onAddPlan: (payload: { title: string; timeframe?: string; note?: string }) => void;
   onTogglePlan: (id: string, nextStatus: 'active' | 'done') => void;
@@ -57,6 +59,20 @@ const CATEGORY_BADGE_LABELS: Record<string, string> = {
   travel: '行程',
   habit: '习惯',
 };
+
+function getCalendarCompletionKey(ev: CalendarEventItem): string {
+  return `${ev.id}@${ev.startMs}`;
+}
+
+function formatExactTime(ts: number): string {
+  return new Date(ts).toLocaleString('zh-CN', {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
 
 function formatRelativeCountdown(ts: number): string {
   const diffMin = Math.round((ts - Date.now()) / 60_000);
@@ -96,6 +112,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
   reminders,
   onCompleteReminder,
   onDeleteReminder,
+  completedCalendarKeys = [],
+  onCompleteCalendarEvent,
   plans,
   onAddPlan,
   onTogglePlan,
@@ -117,6 +135,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [planTimeframe, setPlanTimeframe] = useState('');
   const [showAllPlans, setShowAllPlans] = useState(false);
   const [showDonePlans, setShowDonePlans] = useState(false);
+  const [expandedUpcomingKey, setExpandedUpcomingKey] = useState<string | null>(null);
   const planFormRef = useRef<HTMLFormElement | null>(null);
   const planAddBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -143,6 +162,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const donePlans = plans.filter((p) => p.status === 'done');
   const visibleActivePlans = showAllPlans ? activePlans : activePlans.slice(0, 5);
 
+  const completedCalSet = new Set(completedCalendarKeys);
+  const activeCalendarEvents = calendarEvents.filter(
+    (e) => !completedCalSet.has(getCalendarCompletionKey(e)) && !completedCalSet.has(e.id)
+  );
+
   const upcomingItems = [
     ...reminders
       .filter((r) => r.status === 'active' && r.dueAt >= nowMs - 30 * 60_000 && r.dueAt <= nowMs + 14 * 24 * 3600_000)
@@ -151,10 +175,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
         const repeatLabel = r.repeat ? REPEAT_BADGE_LABELS[r.repeat] || '' : '';
         const catLabel = r.category ? CATEGORY_BADGE_LABELS[r.category] || '' : '';
         const sourceLabel =
-          catLabel || (r.source === 'chat' ? '聊过' : r.source === 'sms' ? '短信' : r.source === 'calendar' ? '日历' : '备忘');
+          catLabel || (r.source === 'auto' ? '自动' : r.source === 'chat' ? '聊过' : r.source === 'sms' ? '短信' : r.source === 'calendar' ? '日历' : '备忘');
         return {
           key: `rem-${r.id}`,
           id: r.id,
+          calKey: '',
           isReminder: true,
           isRecurring,
           repeatLabel,
@@ -164,11 +189,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
           detail: r.note || '',
         };
       }),
-    ...calendarEvents
+    ...activeCalendarEvents
       .filter((e) => e.startMs >= nowMs - 15 * 60_000 && e.startMs <= nowMs + 48 * 3600_000)
       .map((e) => ({
         key: `cal-${e.id}`,
         id: e.id,
+        calKey: getCalendarCompletionKey(e),
         isReminder: false,
         isRecurring: false,
         repeatLabel: '',
@@ -183,7 +209,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
   const pluginCtx = {
     events,
-    calendarEvents,
+    calendarEvents: activeCalendarEvents,
     collectedPickups,
     shipments,
     onRefreshShipments,
@@ -253,58 +279,122 @@ export const FeedView: React.FC<FeedViewProps> = ({
             <div className="t-meta py-3 text-center">暂时没有待办提醒</div>
           ) : (
             <div className="flex flex-col divide-y divide-[var(--border)]">
-              {upcomingItems.map((it) => (
-                <div key={it.key} className="py-2.5 last:pb-0.5 flex items-center justify-between gap-2.5">
-                  <button
-                    type="button"
-                    className="min-w-0 flex-1 text-left bg-transparent border-0 p-0 cca-card-press"
-                    onClick={() =>
-                      onSendPrompt(
-                        `关于「${it.title}」（${formatRelativeCountdown(it.at)}${it.detail ? `，${it.detail}` : ''}），帮我看看需要注意些什么？`
-                      )
-                    }
-                  >
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-medium text-[var(--text)] truncate">{it.title}</span>
-                      <span className="px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-medium shrink-0">
-                        {it.sourceLabel}
-                      </span>
-                      {it.repeatLabel && (
-                        <span className="px-1.5 py-0.5 rounded-full bg-[var(--surface-elevated)] text-[var(--text-muted)] text-[10.5px] font-medium shrink-0">
-                          {it.repeatLabel}
-                        </span>
-                      )}
-                    </div>
-                    <div className="t-meta tabular truncate mt-0.5">
-                      {formatRelativeCountdown(it.at)}
-                      {it.detail ? ` · ${it.detail}` : ''}
-                    </div>
-                  </button>
-                  {it.isReminder && (
-                    <div className="flex items-center gap-1 shrink-0">
+              {upcomingItems.map((it) => {
+                const isExpanded = expandedUpcomingKey === it.key;
+                const metaParts = [it.sourceLabel, it.repeatLabel].filter(Boolean).join(' · ');
+                return (
+                  <div key={it.key} className="flex flex-col">
+                    <div className="py-2.5 last:pb-0.5 flex items-center justify-between gap-2.5">
                       <button
                         type="button"
-                        aria-label={it.isRecurring ? '本次完成' : '完成'}
-                        className="cca-btn-ghost py-1 px-2 text-[12px]"
-                        onClick={() => onCompleteReminder(it.id, it.isRecurring)}
+                        aria-expanded={isExpanded}
+                        className="min-w-0 flex-1 text-left bg-transparent border-0 p-0 cca-card-press"
+                        onClick={() =>
+                          setExpandedUpcomingKey((prev) => (prev === it.key ? null : it.key))
+                        }
                       >
-                        <Check size={13} />
-                        {it.isRecurring ? '本次完成' : '好了'}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-medium text-[var(--text)] truncate">{it.title}</span>
+                          <span className="px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-medium shrink-0">
+                            {it.sourceLabel}
+                          </span>
+                          {it.repeatLabel && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-[var(--surface-elevated)] text-[var(--text-muted)] text-[10.5px] font-medium shrink-0">
+                              {it.repeatLabel}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 mt-0.5">
+                          <span className="t-meta tabular truncate min-w-0">
+                            {formatRelativeCountdown(it.at)}
+                            {it.detail ? ` · ${it.detail}` : ''}
+                          </span>
+                          <ChevronDown
+                            size={13}
+                            className="shrink-0 text-[var(--text-faint)] transition-transform duration-200"
+                            style={{ transform: isExpanded ? 'rotate(180deg)' : undefined }}
+                          />
+                        </div>
                       </button>
-                      {it.isRecurring && (
+                      <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
-                          aria-label="删除重复提醒"
-                          className="cca-icon-btn w-7 h-7"
-                          onClick={() => onDeleteReminder(it.id)}
+                          aria-label={it.isRecurring ? '本次完成' : '完成'}
+                          className="cca-btn-ghost py-1 px-2 text-[12px]"
+                          onClick={() => {
+                            if (expandedUpcomingKey === it.key) {
+                              setExpandedUpcomingKey(null);
+                            }
+                            if (it.isReminder) {
+                              onCompleteReminder(it.id, it.isRecurring);
+                            } else {
+                              onCompleteCalendarEvent?.(it.calKey);
+                            }
+                          }}
                         >
-                          <X size={13} />
+                          <Check size={13} />
+                          {it.isRecurring ? '本次完成' : '完成'}
                         </button>
-                      )}
+                        {it.isReminder && it.isRecurring && (
+                          <button
+                            type="button"
+                            aria-label="删除重复提醒"
+                            className="cca-icon-btn w-7 h-7"
+                            onClick={() => onDeleteReminder(it.id)}
+                          >
+                            <X size={13} />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  )}
-                </div>
-              ))}
+
+                    {isExpanded && (
+                      <div className="rounded-[14px] bg-[var(--surface-elevated)]/85 border border-[var(--border)] px-3 py-2 mb-2 flex flex-col gap-1.5 text-[12px]">
+                        <div className="text-[var(--text)] font-medium break-words">
+                          {it.title}
+                        </div>
+                        <div className="flex flex-col gap-1 text-[var(--text-muted)]">
+                          <div className="flex items-baseline gap-1.5">
+                            <span className="text-[var(--text-faint)] shrink-0">时间</span>
+                            <span className="tabular text-[var(--text)]/90">
+                              {formatExactTime(it.at)}
+                            </span>
+                          </div>
+                          <div className="flex items-baseline gap-1.5">
+                            <span className="text-[var(--text-faint)] shrink-0">来源</span>
+                            <span className="text-[var(--text)]/90">{metaParts}</span>
+                          </div>
+                          {it.detail && (
+                            <div className="flex items-baseline gap-1.5">
+                              <span className="text-[var(--text-faint)] shrink-0">
+                                {it.isReminder ? '备注' : '地点'}
+                              </span>
+                              <span className="text-[var(--text)]/90 break-words min-w-0">
+                                {it.detail}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 pt-1.5 border-t border-[var(--border)]">
+                          <button
+                            type="button"
+                            className="cca-btn-ghost py-1 px-2.5 text-[11.5px]"
+                            onClick={() => {
+                              setExpandedUpcomingKey(null);
+                              onSendPrompt(
+                                `关于「${it.title}」（${formatRelativeCountdown(it.at)}${it.detail ? `，${it.detail}` : ''}），帮我看看需要注意些什么？`
+                              );
+                            }}
+                          >
+                            <MessageCircle size={12} />
+                            问 Zest
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

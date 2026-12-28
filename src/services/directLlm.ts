@@ -1,10 +1,10 @@
 import { ccaBridge, isNativeAndroid } from '../bridge/ccaBridge';
 import { ZEST_VOICE_SKILL_PROMPT } from '../data/personaSkill';
 import { normalizeChatCompletionsUrl, resolveActiveChatLlm } from '../data/providers';
+import { runAgentHarness, type HarnessToolCall, type HarnessTurnResult } from '../agent/harness';
 import { isWeChatEvent, aggregateActivePickups } from './actions';
-import { describeBuiltinToolStep, executeBuiltinTool, isBuiltinTool, type BuiltinToolExecContext } from './builtinTools';
+import { type BuiltinToolExecContext } from './builtinTools';
 import { buildMemoryPromptSection, loadMemoryStore } from './memoryEngine';
-import { callMcpTool } from './mcpClient';
 import { formatReplyQuotePrompt } from './messageActions';
 import type {
   AmapAutoResult,
@@ -110,7 +110,7 @@ function buildSystemPrompt(settings: CcaSettings, liveContext?: LivePhoneContext
     '【本地 AI 沙箱微应用（`window.cca`）】',
     '- 创建、查看、修改或删除本地插件时，**优先直接调用内置工具 `zest_plugin_save` / `zest_plugin_list` / `zest_plugin_delete`**。',
     '- 回答「那个插件是什么情况 / 修改已有插件 / 插件有没有保存成功」之前，**必须先调用 `zest_plugin_list`** 查看真实本地插件列表，严禁在没查证或没调用保存工具的情况下口头声称已修改或已创建。',
-    '- `window.cca.storage.get/set` 与 `window.cca.ui.toast` 无需声明权限；默认 `permissions` 请传 `["notify"]`（仅在用户明确需要短信/日历/闹钟等能力时才添加对应权限）。',
+    '- `window.cca.storage.get/set` 与 **`window.cca.toast`** 无需声明权限（严禁 `localStorage` / `window.cca.ui.toast` / `alert` / 外网 CDN）；默认 `permissions` 请传 `["notify"]`。',
     '- 若当前模型不支持函数调用，才退回到在回复末尾附带 `cca-action` 代码块：',
     '  `{"type":"plugin_save","id":"english-slug","name":"插件名","description":"简介","icon":"🍊","placement":"page","permissions":["notify"],"html":"<style>...</style><div>...</div><script>...</script>"}`',
     '- 删除插件兜底: `{"type":"plugin_delete","id":"english-slug"}`',
@@ -123,6 +123,8 @@ function buildSystemPrompt(settings: CcaSettings, liveContext?: LivePhoneContext
     '  - 日历/闹钟/提醒：`zest_calendar_list` / `zest_calendar_create` / `zest_alarm_set` / `zest_timer_set` / `zest_notify_schedule`',
     '  - 本地账本：`zest_ledger_query` / `zest_ledger_add` / `zest_ledger_delete`',
     '  - 主动关怀与记忆：`zest_proactive_get` / `zest_proactive_update` / `zest_memory_list` / `zest_memory_save` / `zest_memory_forget`',
+    '  - 今日安排与主动提醒：`zest_agenda_today` / `zest_agenda_publish` / `zest_proactive_tune`（查看今日总表与自动提醒、把聊到的时间安排写进总表自动提醒、或调整自动提醒频次/提前量/静音某类提醒/免打扰，无需翻设置菜单）',
+    '  - 习惯与周报：`zest_habit_list` / `zest_habit_manage`（查看/确认/拒绝/修改/遗忘学到的习惯、手动总结习惯、顺延今天后续提醒、生成本周习惯周报）',
     '  - 插件生态：`zest_plugin_list` / `zest_plugin_get`（改已有插件前必调）/ `zest_plugin_save` / `zest_plugin_delete` / `zest_plugin_data_get` / `zest_plugin_data_set`',
     '  - 联网与阅读：`zest_web_search` / `zest_read_webpage`',
     '- **严禁只在嘴里说「已改好/已保存」而不调用工具或输出 `cca-action`！** 修改「近期惦记」必须调用 `zest_reminder_upsert`（或输出 `remind_update` 动作块）；核对取件码先调 `zest_pickup_list`；修改已有插件先调 `zest_plugin_get` 看源码再调 `zest_plugin_save`。',
@@ -574,6 +576,42 @@ export async function testOpenClawConnection(settings: CcaSettings): Promise<{ o
   return testLlmConnection(cfg);
 }
 
+export async function fetchProviderModels(
+  baseUrl: string,
+  apiKey: string
+): Promise<{ ok: boolean; models: string[]; error?: string }> {
+  const clean = (baseUrl || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
+  if (!clean) return { ok: false, models: [], error: '请先填写 API Base URL' };
+  const url = /\/models$/i.test(clean) ? clean : `${clean}/models`;
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (apiKey.trim()) headers.Authorization = `Bearer ${apiKey.trim()}`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    const resp = isNativeAndroid
+      ? await ccaBridge.nativeHttpRequest({ url, method: 'GET', headers, timeoutMs: 12_000 })
+      : await fetch(url, { method: 'GET', headers, signal: controller.signal })
+          .then(async (r) => ({ ok: r.ok, status: r.status, text: await r.text() }))
+          .finally(() => clearTimeout(timer));
+    if (isNativeAndroid) clearTimeout(timer);
+    if (!resp.ok) {
+      return { ok: false, models: [], error: `HTTP ${resp.status}` };
+    }
+    const parsed = JSON.parse(resp.text || '{}') as { data?: Array<{ id?: string }>; models?: Array<{ id?: string; name?: string }> };
+    const list = Array.isArray(parsed.data)
+      ? parsed.data.map((m) => String(m?.id || '').trim()).filter(Boolean)
+      : Array.isArray(parsed.models)
+        ? parsed.models.map((m) => String(m?.id || m?.name || '').trim()).filter(Boolean)
+        : [];
+    const unique = Array.from(new Set(list));
+    return unique.length > 0
+      ? { ok: true, models: unique }
+      : { ok: false, models: [], error: '接口未返回模型列表' };
+  } catch (err) {
+    return { ok: false, models: [], error: err instanceof Error ? err.message : '拉取失败' };
+  }
+}
+
 async function runSingleStreamTurn(
   cfg: LlmRuntimeConfig,
   apiMessages: Array<Record<string, unknown>>,
@@ -582,8 +620,9 @@ async function runSingleStreamTurn(
   onText: (s: string) => void,
   onThink: (s: string) => void,
   abortHooks: Array<() => void>,
-  onStep?: (step: ThinkingStep) => void
-): Promise<{ content: string; toolCalls: RawToolCall[]; finishReason?: string; error?: string }> {
+  onStep?: (step: ThinkingStep) => void,
+  reasoningEffort?: 'none' | 'low' | 'high' | 'max'
+): Promise<HarnessTurnResult> {
   const url = normalizeChatCompletionsUrl(cfg.baseUrl);
   const payload: Record<string, unknown> = {
     model: cfg.model,
@@ -596,11 +635,24 @@ async function runSingleStreamTurn(
       function: { name: t.openAiName, description: t.description, parameters: t.parameters },
     }));
   }
+  const isDeepSeek = cfg.providerId === 'deepseek' || /^deepseek/i.test(cfg.model);
+  if (reasoningEffort === 'none') {
+    if (isDeepSeek) payload.thinking = { type: 'disabled' };
+  } else if (reasoningEffort) {
+    if (isDeepSeek) {
+      payload.thinking = { type: 'enabled' };
+      payload.reasoning_effort = reasoningEffort;
+    } else if (cfg.reasoning) {
+      // Standard OpenAI-compat reasoning_effort accepts low/medium/high
+      payload.reasoning_effort = reasoningEffort === 'max' ? 'high' : reasoningEffort;
+    }
+  }
   const bodyJson = JSON.stringify(payload);
   let sseBuf = '';
   let contentAcc = '';
+  let reasoningAcc = '';
   let finishReason: string | undefined;
-  const toolCallsMap = new Map<number, RawToolCall>();
+  const toolCallsMap = new Map<number, HarnessToolCall>();
 
   const processChunk = (chunk: string) => {
     sseBuf += chunk;
@@ -626,6 +678,7 @@ async function runSingleStreamTurn(
           (typeof delta.thought === 'string' && delta.thought) ||
           '';
         if (thinkChunk) {
+          reasoningAcc += thinkChunk;
           onThink(thinkChunk);
         }
         if (delta.cca_step && typeof delta.cca_step === 'object' && typeof delta.cca_step.label === 'string') {
@@ -671,7 +724,7 @@ async function runSingleStreamTurn(
     return new Promise((resolve) => {
       const handles: Array<{ remove: () => Promise<void> }> = [];
       let settled = false;
-      const finish = (res: { content: string; toolCalls: RawToolCall[]; finishReason?: string; error?: string }) => {
+      const finish = (res: HarnessTurnResult) => {
         if (settled) return;
         settled = true;
         for (const h of handles) h.remove().catch(() => {});
@@ -679,7 +732,7 @@ async function runSingleStreamTurn(
       };
       abortHooks.push(() => {
         ccaBridge.llmAbortStream({ requestId }).catch(() => {});
-        finish({ content: contentAcc, toolCalls: [], finishReason });
+        finish({ content: contentAcc, reasoningContent: reasoningAcc, toolCalls: [], finishReason });
       });
 
       (async () => {
@@ -689,7 +742,7 @@ async function runSingleStreamTurn(
         }));
         handles.push(await ccaBridge.addListener('llmDone', (ev) => {
           if (ev.requestId !== requestId) return;
-          finish({ content: contentAcc, toolCalls: Array.from(toolCallsMap.values()), finishReason });
+          finish({ content: contentAcc, reasoningContent: reasoningAcc, toolCalls: Array.from(toolCallsMap.values()), finishReason });
         }));
         handles.push(await ccaBridge.addListener('llmError', (ev) => {
           if (ev.requestId !== requestId) return;
@@ -721,7 +774,7 @@ async function runSingleStreamTurn(
       if (done) break;
       processChunk(decoder.decode(value, { stream: true }));
     }
-    return { content: contentAcc, toolCalls: Array.from(toolCallsMap.values()), finishReason };
+    return { content: contentAcc, reasoningContent: reasoningAcc, toolCalls: Array.from(toolCallsMap.values()), finishReason };
   } catch (err) {
     if (abortedRef.value) return { content: contentAcc, toolCalls: [] };
     return { content: contentAcc, toolCalls: [], error: err instanceof Error ? err.message : '网络请求失败' };
@@ -765,154 +818,33 @@ export function streamOpenClawChat(
       });
     }
 
-    let autoContinueCount = 0;
-    let combinedAnswer = '';
-    for (let round = 0; round < 8; round++) {
-      if (abortedRef.value) return;
-      const turnStepId = `llm-turn-${round}`;
-      const turnStart = Date.now();
-      callbacks.onStep?.({
-        id: turnStepId,
-        kind: 'think',
-        label: round === 0 ? '正在理解问题并构思回答' : '正在整理工具结果并回复',
-        detail: cfg.model,
-        status: 'running',
-        startedAt: turnStart,
-      });
-      const res = await runSingleStreamTurn(
-        cfg,
-        apiMessages,
-        tools,
-        abortedRef,
-        (text) => splitter.push(text),
-        (think) => callbacks.onThinkingDelta?.(think),
-        abortHooks,
-        (step) => {
-          if (!abortedRef.value) callbacks.onStep?.(step);
-        }
-      );
-      callbacks.onStep?.({
-        id: turnStepId,
-        kind: 'think',
-        label: round === 0 ? '已完成核心思考' : '已完成工具结果分析',
-        detail: cfg.model,
-        status: 'done',
-        startedAt: turnStart,
-        endedAt: Date.now(),
-      });
-      if (abortedRef.value) return;
-      if (res.error) {
-        callbacks.onError(res.error);
-        return;
-      }
-      if (!res.toolCalls || res.toolCalls.length === 0) {
-        splitter.flush();
-        const { text: cleanedTurn, hadNotice } = stripLengthLimitNotice(res.content);
-        if (hadNotice) {
-          callbacks.onReplaceContent?.(combinedAnswer + cleanedTurn);
-        }
-        const hitLength = res.finishReason === 'length' || hadNotice;
-        if (hitLength && cleanedTurn.trim().length > 0 && autoContinueCount < 2) {
-          autoContinueCount += 1;
-          combinedAnswer += cleanedTurn;
-          const contStepId = `auto-continue-${autoContinueCount}`;
-          const contStart = Date.now();
-          callbacks.onStep?.({
-            id: contStepId,
-            kind: 'think',
-            label: '内容较长，正在无缝续写…',
-            status: 'running',
-            startedAt: contStart,
-          });
-          apiMessages.push({ role: 'assistant', content: cleanedTurn });
-          apiMessages.push({
-            role: 'user',
-            content: '请紧接上文中断的地方无缝继续输出，不要重复已写的内容，也不要额外解释。',
-          });
-          continue;
-        }
-        if (hitLength) {
-          callbacks.onTruncated?.();
-        }
-        callbacks.onDone();
-        return;
-      }
-
-      // Fold interim narration ("我先看看手机里...") into thinking so the main bubble stays crisp
-      if (res.content && res.content.trim()) {
-        splitter.flush();
-        callbacks.onFoldInterimToThinking?.(res.content.trim());
-      }
-
-      // Function calling loop for builtin & direct remote MCP tools
-      apiMessages.push({
-        role: 'assistant',
-        content: res.content || null,
-        tool_calls: res.toolCalls.map((tc) => ({
-          id: tc.id || `call_${round}_${tc.index}`,
-          type: 'function',
-          function: { name: tc.name, arguments: tc.arguments || '{}' },
-        })),
-      });
-
-      for (const tc of res.toolCalls) {
-        const callId = tc.id || `call_${round}_${tc.index}`;
-        const def = tools.find((t) => t.openAiName === tc.name);
-        if (!def) {
-          apiMessages.push({ role: 'tool', tool_call_id: callId, content: '未找到对应工具' });
-          continue;
-        }
-        let args: Record<string, unknown> = {};
-        try { args = JSON.parse(tc.arguments || '{}'); } catch {}
-
-        const stepId = `mcp-${Date.now()}-${tc.index}`;
-        const stepStart = Date.now();
-        const isBuiltin = isBuiltinTool(def);
-        const liveLabel = isBuiltin ? describeBuiltinToolStep(def.toolName, args) : `调用 ${def.serverName}`;
-        callbacks.onStep?.({
-          id: stepId,
-          kind: 'tool',
-          label: liveLabel,
-          detail: def.toolName,
-          status: 'running',
-          startedAt: stepStart,
-        });
-
-        let approved = true;
-        if (def.sensitive && callbacks.onConfirmTool) {
-          approved = await callbacks.onConfirmTool({
-            id: stepId,
-            toolName: def.toolName,
-            serverName: def.serverName,
-            args,
-            reason: `${def.serverName} 即将执行下单/叫车/预订或取消等敏感操作，请确认后继续`,
-          });
-        }
-
-        if (!approved) {
-          callbacks.onStep?.({ id: stepId, kind: 'tool', label: `已取消 ${def.serverName}`, status: 'done', startedAt: stepStart, endedAt: Date.now() });
-          apiMessages.push({ role: 'tool', tool_call_id: callId, content: '用户已取消本次操作，请不要再重复调用，友好告知用户即可。' });
-          continue;
-        }
-
-        const toolRes = isBuiltin
-          ? await executeBuiltinTool(def, args, liveContext?.builtinToolCtx || { connectors: [] })
-          : await callMcpTool(def, args);
-        callbacks.onStep?.({
-          id: stepId,
-          kind: 'tool',
-          label: isBuiltin ? liveLabel.replace(/^正在/, '已完成：') : `${def.serverName} 返回结果`,
-          detail: def.toolName,
-          status: 'done',
-          startedAt: stepStart,
-          endedAt: Date.now(),
-        });
-        apiMessages.push({ role: 'tool', tool_call_id: callId, content: toolRes.text });
-      }
-    }
-
-    splitter.flush();
-    callbacks.onDone();
+    const lastUserText = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
+    await runAgentHarness({
+      cfg,
+      recentMessages: messages,
+      lastUserText,
+      apiMessages,
+      allTools: tools,
+      builtinToolCtx: liveContext?.builtinToolCtx,
+      abortedRef,
+      callbacks,
+      stripLengthLimitNotice,
+      flushSplitter: () => splitter.flush(),
+      runSingleTurn: ({ cfg: turnCfg, apiMessages: turnMsgs, tools: turnTools, reasoningEffort }) =>
+        runSingleStreamTurn(
+          turnCfg,
+          turnMsgs,
+          turnTools,
+          abortedRef,
+          (text) => splitter.push(text),
+          (think) => callbacks.onThinkingDelta?.(think),
+          abortHooks,
+          (step) => {
+            if (!abortedRef.value) callbacks.onStep?.(step);
+          },
+          reasoningEffort
+        ),
+    });
   })();
 
   return {

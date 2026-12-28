@@ -391,6 +391,8 @@ export interface LlmRuntimeConfig {
   model: string;
   supportsVision?: boolean;
   supportsTools?: boolean;
+  reasoning?: boolean;
+  reasoningEffort?: 'auto' | 'none' | 'low' | 'high' | 'max';
   protocol?: PhoneAgentProtocol;
 }
 
@@ -668,7 +670,7 @@ export interface ProactiveReminder {
   title: string;
   dueAt: number;
   leadMinutes: number[];
-  source: 'chat' | 'calendar' | 'sms' | 'manual';
+  source: 'chat' | 'calendar' | 'sms' | 'manual' | 'auto';
   category?: ProactiveCategory;
   repeat?: ReminderRepeat;
   pickupCode?: string;
@@ -786,8 +788,19 @@ export interface CalendarEventItem {
 export interface NotificationActionLog {
   id: string;
   notificationId: number;
-  action: 'done' | 'snooze' | 'opened';
+  action:
+    | 'done'
+    | 'snooze'
+    | 'dismiss'
+    | 'mute'
+    | 'habit_accept'
+    | 'habit_reject'
+    | 'phase_done'
+    | 'phase_delay'
+    | 'opened';
   title: string;
+  reminderId?: string;
+  actionMode?: string;
   timestamp: number;
 }
 
@@ -817,6 +830,7 @@ export interface CcaSettings {
   customModelId: string;
   visionProviderId?: string;
   visionModelId?: string;
+  reasoningEffort?: 'auto' | 'none' | 'low' | 'high' | 'max';
   memoryAutoSave: boolean;
   maxHistoryTurns: number;
   updateUrl: string;
@@ -860,6 +874,7 @@ export type CCAPermission =
   | 'inbox.read'
   | 'alarm'
   | 'reminders'
+  | 'agenda'
   | 'tasks'
   | 'plugins.bridge';
 

@@ -20,7 +20,7 @@ export const MEMORY_CATEGORY_LABELS: Record<MemoryCategory, string> = {
   address: '常用地址',
   schedule: '作息与习惯',
   relation: '家人朋友',
-  habit: '长期目标',
+  habit: '习惯',
   other: '其他记忆',
 };
 

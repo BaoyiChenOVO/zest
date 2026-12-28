@@ -38,6 +38,8 @@ export interface ScheduleNotificationOptions {
   urgent: boolean;
   deepLinkUrl?: string;
   deepLinkLabel?: string;
+  reminderId?: string;
+  actionMode?: 'reminder' | 'habit' | 'phase_check';
 }
 
 export interface CreateCalendarOptions {
@@ -604,8 +606,8 @@ export const ccaBridge: CcaBridgePlugin = isNativeAndroid
       async getAppInfo() {
         return {
           packageName: 'app.zest.assistant',
-          versionName: '1.1.1',
-          versionCode: 7,
+          versionName: '1.2.2',
+          versionCode: 10,
           lastUpdateTime: Date.now(),
           canInstallPackages: false,
         };

@@ -94,6 +94,8 @@ const CORE_CAPABILITIES: CapabilityDescriptor[] = [
   { id: 'reminders.write', domain: 'reminders', description: '创建、修改、完成、删除近期惦记提醒', permissions: ['reminders'] },
   { id: 'plans.read', domain: 'plans', description: '读取近期计划', permissions: ['reminders'] },
   { id: 'plans.write', domain: 'plans', description: '创建、修改、完成、删除近期计划', permissions: ['reminders'] },
+  { id: 'agenda.read', domain: 'agenda', description: '读取今日安排总表', permissions: ['agenda'] },
+  { id: 'agenda.write', domain: 'agenda', description: '向今日安排总表发布或清空时间轴安排', permissions: ['agenda'] },
   { id: 'pickups.read', domain: 'pickups', description: '汇总短信取件码与在途快递', permissions: ['inbox.read'] },
   { id: 'pickups.write', domain: 'pickups', description: '添加或标记已取件', permissions: ['inbox.read'] },
   { id: 'calendar.read', domain: 'calendar', description: '读取未来系统日程', permissions: ['calendar.read'] },

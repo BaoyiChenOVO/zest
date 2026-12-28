@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import {
   ArrowLeft,
+  History,
   LayoutGrid,
   MessageCircle,
   MoreHorizontal,
@@ -72,6 +73,7 @@ import {
   fetchTasks,
   hubBase,
   isSessionApproved,
+  listPluginSnapshotsSync,
   markPickupCollectedHub,
   postPhoneEvent,
   refreshShipments,
@@ -79,6 +81,7 @@ import {
   requestSentinelApproval,
   resolveApproval,
   resolveLinks,
+  rollbackLocalPluginSync,
   runBriefingNow,
   saveBriefingConfig,
   saveConnectors,
@@ -94,8 +97,15 @@ import {
   uploadAttachment,
 } from './services/hub';
 import { analyzePhoneEventFast } from './services/smsAnalyzer';
+import { AGENDA_CHANGED_EVENT } from './services/agenda';
+import { applyPhaseShift, normalizeTopic, recordBehaviorEvent } from './services/behaviorLog';
+import { confirmHabitRule, markHabitsAskedChat, rejectHabitRule, repeatLabelZh, runHabitMiningIfDue } from './services/habitMiner';
+import { loadAutoRemindConfig, saveAutoRemindConfig } from './services/proactivePlanner';
+import { runProactivePlanner } from './services/proactiveRunner';
+import { runWeeklyReportIfDue } from './services/weeklyReport';
 import { executeCcaAction, extractUrlsFromText, isWeChatEvent, matchesKeywords } from './services/actions';
 import { useClawPlugins } from './plugins/useClawPlugins';
+import { subscribeBusEvent } from './plugins/runtime/capabilityBus';
 import { PluginFrame, type HostPushEvent } from './plugins/runtime/PluginFrame';
 import {
   syncLocalPluginStoreFromRemote,
@@ -189,7 +199,7 @@ const DEFAULT_PROACTIVE_CONFIG: ProactiveConfig = {
 function readInitialRoute(): {
   tab: TabId;
   profileOpen: boolean;
-  profileView: 'root' | 'memory' | 'proactive' | 'connectors' | 'gateway' | 'phoneAgent';
+  profileView: 'root' | 'memory' | 'proactive' | 'connectors' | 'gateway' | 'phoneAgent' | 'traces';
   modelPickerOpen: boolean;
   sidebarOpen: boolean;
   openPluginId: string | null;
@@ -331,6 +341,9 @@ export function App() {
   const [collectedPickups, setCollectedPickups] = useState<string[]>(() =>
     loadJson<string[]>(STORAGE_KEYS.collectedPickups, [])
   );
+  const [completedCalendarKeys, setCompletedCalendarKeys] = useState<string[]>(() =>
+    loadJson<string[]>(STORAGE_KEYS.completedCalendarEvents, [])
+  );
   const [shareHistory, setShareHistory] = useState<SharedItem[]>(() =>
     loadJson<SharedItem[]>(STORAGE_KEYS.shareHistory, [])
   );
@@ -345,7 +358,7 @@ export function App() {
   const [tabDir, setTabDir] = useState<'forward' | 'backward' | 'fade'>('fade');
   const [linkSection, setLinkSection] = useState<LinkSectionId>('notify');
   const [profileOpen, setProfileOpen] = useState(init.profileOpen);
-  const [profileView, setProfileView] = useState<'root' | 'memory' | 'proactive' | 'connectors' | 'gateway' | 'phoneAgent'>(init.profileView);
+  const [profileView, setProfileView] = useState<'root' | 'memory' | 'proactive' | 'connectors' | 'gateway' | 'phoneAgent' | 'traces'>(init.profileView);
   const [modelPickerOpen, setModelPickerOpen] = useState(init.modelPickerOpen);
   const [models, setModels] = useState<CCAModelOption[]>([]);
   const [primaryModel, setPrimaryModel] = useState('');
@@ -370,6 +383,18 @@ export function App() {
   const [lightboxImage, setLightboxImage] = useState<{ url: string; alt?: string } | null>(null);
   const [pluginReloadNonce, setPluginReloadNonce] = useState(0);
   const [openPluginId, setOpenPluginId] = useState<string | null>(init.openPluginId);
+  const openPluginIdRef = useRef<string | null>(openPluginId);
+  openPluginIdRef.current = openPluginId;
+
+  useEffect(() => {
+    return subscribeBusEvent('plugin.data.changed', (ev) => {
+      if (ev.source !== 'llm') return;
+      const payload = (ev.payload && typeof ev.payload === 'object' ? ev.payload : {}) as { pluginId?: string };
+      if (payload.pluginId && payload.pluginId === openPluginIdRef.current) {
+        setPluginReloadNonce((n) => n + 1);
+      }
+    });
+  }, []);
   const [toast, setToast] = useState<{
     text: string;
     actionLabel?: string;
@@ -467,7 +492,7 @@ export function App() {
     composerMenuOpen: false,
     modelPickerOpen: false,
     profileOpen: false,
-    profileView: 'root' as 'root' | 'memory' | 'proactive' | 'connectors' | 'gateway' | 'phoneAgent',
+    profileView: 'root' as 'root' | 'memory' | 'proactive' | 'connectors' | 'gateway' | 'phoneAgent' | 'traces',
     sidebarOpen: false,
     openPluginId: null as string | null,
     tab: 'home' as TabId,
@@ -578,6 +603,7 @@ export function App() {
   }, [sideChats]);
   useEffect(() => { localStorage.setItem(STORAGE_KEYS.builtinPlugins, JSON.stringify(builtinPlugins)); }, [builtinPlugins]);
   useEffect(() => { localStorage.setItem(STORAGE_KEYS.collectedPickups, JSON.stringify(collectedPickups)); }, [collectedPickups]);
+  useEffect(() => { localStorage.setItem(STORAGE_KEYS.completedCalendarEvents, JSON.stringify(completedCalendarKeys.slice(0, 200))); }, [completedCalendarKeys]);
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEYS.plans, JSON.stringify(plans.slice(0, 100)));
@@ -624,6 +650,146 @@ export function App() {
       setReminders(res.reminders);
     } catch {}
   }, []);
+
+  const proactiveReplanTimerRef = useRef<number | null>(null);
+  const deliverProactiveRef = useRef<((items: HubFeedItem[]) => void) | null>(null);
+  const scheduleProactiveReplan = useCallback(
+    (reason: string, force = false) => {
+      if (proactiveReplanTimerRef.current !== null) {
+        window.clearTimeout(proactiveReplanTimerRef.current);
+      }
+      proactiveReplanTimerRef.current = window.setTimeout(() => {
+        proactiveReplanTimerRef.current = null;
+        runProactivePlanner(settingsRef.current, {
+          calendarEvents: calendarRef.current,
+          reason,
+          force,
+        })
+          .then((res) => {
+            if (res.ok && !res.skipped) void refreshReminders();
+            if (res.cooldownNotices && res.cooldownNotices.length > 0) {
+              deliverProactiveRef.current?.([
+                {
+                  id: `cooldown-${Date.now()}`,
+                  category: 'general',
+                  title: '已自动帮你想清静一点',
+                  body: `最近「${res.cooldownNotices.join('、')}」被连续忽略了 3 次，我先自动降频不再单独弹它了。想恢复随时和我说。`,
+                  receivedAt: Date.now(),
+                },
+              ]);
+            }
+          })
+          .catch(() => {});
+      }, 1200);
+    },
+    [refreshReminders]
+  );
+
+  const runBackgroundProactiveTasks = useCallback(() => {
+    runHabitMiningIfDue(settingsRef.current)
+      .then((res) => {
+        if (res.unaskedForChat.length > 0) {
+          const items: HubFeedItem[] = res.unaskedForChat.map((h) => ({
+            id: `habit-ask-${h.id}`,
+            category: 'habit',
+            title: `我记住了一个你的习惯：${h.title}`,
+            body: `看你最近经常在${repeatLabelZh(h.repeat)} ${h.time} 左右「${h.title}」，要不要以后自动提前 ${h.leadMinutes} 分钟提醒你？直接回复「好，记住」或「不用」就行。`,
+            receivedAt: Date.now(),
+          }));
+          deliverProactiveRef.current?.(items);
+          markHabitsAskedChat(res.unaskedForChat.map((h) => h.id));
+        }
+      })
+      .catch(() => {});
+    runWeeklyReportIfDue(settingsRef.current)
+      .then((rep) => {
+        if (rep.generated) {
+          const bItem: BriefingItem = {
+            id: `weekly-${rep.stats.weekKey}`,
+            kind: 'evening',
+            title: rep.title,
+            summary: rep.body,
+            generatedAt: Date.now(),
+          };
+          setBriefing(bItem);
+          deliverProactiveRef.current?.([
+            {
+              id: bItem.id,
+              category: 'briefing',
+              title: rep.title,
+              body: rep.body,
+              receivedAt: Date.now(),
+            },
+          ]);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleNotificationFeedback = useCallback(
+    (log: NotificationActionLog) => {
+      if (!log) return;
+      const now = log.timestamp || Date.now();
+      const targetId = log.reminderId || '';
+      if (log.action === 'done') {
+        recordBehaviorEvent({ type: 'reminder_done', at: now, title: log.title, reminderId: targetId });
+        if (targetId) {
+          completeReminder(settingsRef.current, targetId).then(() => void refreshReminders()).catch(() => {});
+        }
+      } else if (log.action === 'snooze') {
+        recordBehaviorEvent({ type: 'reminder_snooze', at: now, title: log.title, reminderId: targetId });
+      } else if (log.action === 'dismiss') {
+        recordBehaviorEvent({ type: 'reminder_dismiss', at: now, title: log.title, reminderId: targetId });
+      } else if (log.action === 'mute') {
+        recordBehaviorEvent({ type: 'reminder_mute', at: now, title: log.title, reminderId: targetId });
+        const topic = normalizeTopic(log.title);
+        if (topic && topic.length >= 2) {
+          const cur = loadAutoRemindConfig();
+          saveAutoRemindConfig({ mutedKeywords: [...cur.mutedKeywords, topic] });
+          scheduleProactiveReplan('mute_btn', true);
+          showToast(`以后不再提醒「${topic}」`);
+        }
+      } else if (log.action === 'habit_accept') {
+        const res = confirmHabitRule(targetId || log.title);
+        if (res.ok && res.habit) {
+          scheduleProactiveReplan('habit_accept', true);
+          showToast(`已记住习惯：${res.habit.title}`);
+          deliverProactiveRef.current?.([
+            {
+              id: `habit-ok-${res.habit.id}`,
+              category: 'habit',
+              title: `已固定习惯：${res.habit.title}`,
+              body: `以后会在${repeatLabelZh(res.habit.repeat)} ${res.habit.time} 自动提前提醒你。`,
+              receivedAt: Date.now(),
+            },
+          ]);
+        }
+      } else if (log.action === 'habit_reject') {
+        const res = rejectHabitRule(targetId || log.title);
+        if (res.ok && res.habit) showToast(`好的，不再问「${res.habit.title}」`);
+      } else if (log.action === 'phase_done') {
+        recordBehaviorEvent({ type: 'phase_done', at: now, title: log.title, reminderId: targetId });
+        if (targetId) {
+          completeReminder(settingsRef.current, targetId).then(() => void refreshReminders()).catch(() => {});
+        }
+      } else if (log.action === 'phase_delay') {
+        recordBehaviorEvent({ type: 'phase_delay', at: now, title: log.title, reminderId: targetId });
+        const shift = applyPhaseShift(now, 15, log.title, now);
+        scheduleProactiveReplan('phase_delay', true);
+        showToast(`后续提醒已顺延 +${shift.shiftMinutes} 分钟`);
+        deliverProactiveRef.current?.([
+          {
+            id: `phase-shift-${now}`,
+            category: 'schedule',
+            title: `已顺延后续提醒（+${shift.shiftMinutes} 分钟）`,
+            body: `没关系，先把手头的收尾，后面的安排提醒已经帮你往后挪了。`,
+            receivedAt: Date.now(),
+          },
+        ]);
+      }
+    },
+    [refreshReminders, scheduleProactiveReplan, showToast]
+  );
 
   const refreshPlans = useCallback(async () => {
     try {
@@ -699,8 +865,9 @@ export function App() {
       const items = (await ccaBridge.listCalendarEvents({ daysAhead: 7 })).items;
       setCalendarEvents(items);
       syncProactiveToNative(undefined, { settings: settingsRef.current, calendarEvents: items });
+      scheduleProactiveReplan('calendar');
     } catch {}
-  }, []);
+  }, [scheduleProactiveReplan]);
 
   const refreshTasks = useCallback(async () => {
     try { setTasks((await fetchTasks(settingsRef.current)).tasks); } catch {}
@@ -896,6 +1063,7 @@ export function App() {
       return [...prev, ...fresh].slice(-80);
     });
   }, []);
+  deliverProactiveRef.current = deliverProactiveItemsToChat;
 
   const pollInbox = useCallback(async () => {
     if (isNativeAndroid) {
@@ -935,6 +1103,9 @@ export function App() {
     syncLocationPassively();
     checkForUpdate(false);
     pollInbox();
+    recordBehaviorEvent({ type: 'app_open' });
+    scheduleProactiveReplan('mount');
+    runBackgroundProactiveTasks();
 
     const id = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -961,6 +1132,9 @@ export function App() {
         refreshCalendar();
         checkForUpdate(false);
         pollInbox();
+        recordBehaviorEvent({ type: 'app_open' });
+        scheduleProactiveReplan('visible');
+        runBackgroundProactiveTasks();
       }
     };
     document.addEventListener('visibilitychange', onVis);
@@ -983,8 +1157,37 @@ export function App() {
     refreshProactiveConfig,
     refreshReminders,
     refreshTasks,
+    runBackgroundProactiveTasks,
+    scheduleProactiveReplan,
     syncLocationPassively,
   ]);
+
+  // Reactive auto-replanning whenever agenda, plugins, plans, pickups, or manual reminders change
+  useEffect(() => {
+    const onAgendaDom = () => scheduleProactiveReplan('agenda_dom');
+    window.addEventListener(AGENDA_CHANGED_EVENT, onAgendaDom);
+    const unsubs = [
+      subscribeBusEvent('agenda.changed', () => scheduleProactiveReplan('agenda')),
+      subscribeBusEvent('plugin.data.changed', () => scheduleProactiveReplan('plugin_data')),
+      subscribeBusEvent('plans.changed', () => scheduleProactiveReplan('plans')),
+      subscribeBusEvent('pickups.changed', () => scheduleProactiveReplan('pickups')),
+      subscribeBusEvent('reminders.changed', (ev) => {
+        const action = (ev.payload && typeof ev.payload === 'object'
+          ? (ev.payload as { action?: string }).action
+          : undefined);
+        if (action === 'auto-replan') return;
+        scheduleProactiveReplan('reminders');
+      }),
+    ];
+    return () => {
+      window.removeEventListener(AGENDA_CHANGED_EVENT, onAgendaDom);
+      for (const off of unsubs) off();
+      if (proactiveReplanTimerRef.current !== null) {
+        window.clearTimeout(proactiveReplanTimerRef.current);
+        proactiveReplanTimerRef.current = null;
+      }
+    };
+  }, [scheduleProactiveReplan]);
 
   // Re-sync Hub resources whenever Gateway / Hub connection settings change
   useEffect(() => {
@@ -1831,6 +2034,10 @@ export function App() {
             onProactiveChanged: () => {
               void refreshProactiveConfig();
               void refreshBriefings();
+              scheduleProactiveReplan('proactive_cfg', true);
+            },
+            onAgendaChanged: () => {
+              scheduleProactiveReplan('tool_agenda', true);
             },
             onLedgerChanged: () => { setLedgerRefreshSignal((n) => n + 1); },
             onPluginSaved: (meta) => {
@@ -2311,7 +2518,17 @@ export function App() {
             mcpTools,
             builtinToolCtx: {
               connectors: cloudConnectorsRef.current,
+              settings: settingsRef.current,
+              events: eventsRef.current,
+              calendarEvents: calendarRef.current,
               queryLedger: formatLedgerQueryForLlm,
+              onRemindersChanged: () => { void refreshReminders(); },
+              onAgendaChanged: () => { scheduleProactiveReplan('tool_agenda', true); },
+              onProactiveChanged: () => {
+                void refreshProactiveConfig();
+                void refreshBriefings();
+                scheduleProactiveReplan('proactive_cfg', true);
+              },
             },
           }
         );
@@ -2451,7 +2668,10 @@ export function App() {
       const pendingUndos = await ccaBridge.consumeLedgerUndoEvents?.().catch(() => null);
       if (!cancelled && pendingUndos?.ids?.length) setLedgerRefreshSignal((n) => n + 1);
       const logs = await ccaBridge.consumeNotificationActions();
-      if (!cancelled && logs.items.length > 0) setActionLogs((prev) => [...logs.items, ...prev].slice(0, 40));
+      if (!cancelled && logs.items.length > 0) {
+        setActionLogs((prev) => [...logs.items, ...prev].slice(0, 40));
+        for (const item of logs.items) handleNotificationFeedback(item);
+      }
 
       await register(
         ccaBridge.addListener('capturedEvent', (ev) => {
@@ -2500,7 +2720,10 @@ export function App() {
           }
         })
       );
-      await register(ccaBridge.addListener('notificationAction', (log) => setActionLogs((prev) => [log, ...prev].slice(0, 40))));
+      await register(ccaBridge.addListener('notificationAction', (log) => {
+        setActionLogs((prev) => [log, ...prev].slice(0, 40));
+        handleNotificationFeedback(log);
+      }));
       await register(ccaBridge.addListener('hubInbox', (item) => deliverProactiveItemsToChat([item])));
       await register(
         ccaBridge.addListener('phoneAgentStatus', (ev) => {
@@ -2969,6 +3192,26 @@ export function App() {
                     <RefreshCw size={15} className="text-[var(--text-muted)]" />
                     刷新插件
                   </button>
+                  {listPluginSnapshotsSync(openPlugin.id).length > 0 && (
+                    <button
+                      type="button"
+                      className="flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-[var(--surface-elevated)] bg-transparent border-0 text-left text-[var(--text)] cca-card-press"
+                      onClick={() => {
+                        const res = rollbackLocalPluginSync(openPlugin.id);
+                        setPluginMenuOpen(false);
+                        if (res.ok) {
+                          setPluginReloadNonce((n) => n + 1);
+                          clawPluginsState.syncNow();
+                          showToast(`已回退至上一版（v${res.plugin?.version || ''}）`);
+                        } else {
+                          showToast('没有可回滚的历史版本');
+                        }
+                      }}
+                    >
+                      <History size={15} className="text-[var(--amber)]" />
+                      回退上一版
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-[var(--surface-elevated)] bg-transparent border-0 text-left text-[var(--text)] cca-card-press"
@@ -3132,6 +3375,23 @@ export function App() {
                 events={events}
                 calendarEvents={calendarEvents}
                 reminders={reminders}
+                completedCalendarKeys={completedCalendarKeys}
+                onCompleteCalendarEvent={(calKey) => {
+                  setCompletedCalendarKeys((prev) =>
+                    prev.includes(calKey) ? prev : [calKey, ...prev].slice(0, 200)
+                  );
+                  showToast(
+                    '已完成该日程',
+                    {
+                      label: '撤销',
+                      onAction: () => {
+                        setCompletedCalendarKeys((prev) => prev.filter((k) => k !== calKey));
+                        setToast(null);
+                      },
+                    },
+                    2600
+                  );
+                }}
                 onCompleteReminder={async (id, isRecurring) => {
                   try {
                     const res = await completeReminder(settingsRef.current, id, true);
@@ -3232,7 +3492,7 @@ export function App() {
                   }
                 }}
                 onMarkPickupCollected={(id, code) => {
-                  setCollectedPickups((prev) => [...prev, id]);
+                  setCollectedPickups((prev) => (prev.includes(id) ? prev : [...prev, id]));
                   markPickupCollectedHub(settingsRef.current, {
                     eventId: id,
                     code,
@@ -3244,7 +3504,7 @@ export function App() {
                       refreshProactiveConfig();
                     })
                     .catch(() => {});
-                  showToast('已标记取件，不再重复催啦');
+                  showToast('已标记取件，不再重复催啦', undefined, 1400);
                 }}
                 tasks={tasks}
                 onSendPrompt={(prompt) => {
@@ -3703,6 +3963,7 @@ export function App() {
           role="status"
           aria-live="polite"
           data-state={toastActive ? 'open' : 'closed'}
+          data-placement={tab === 'home' || Boolean(activeSideChatId) ? 'composer' : 'dock'}
         >
           <span>{renderedToast.text}</span>
           {renderedToast.actionLabel && renderedToast.onAction && (

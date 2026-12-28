@@ -14,6 +14,12 @@ import org.json.JSONObject;
 public class CcaNotificationActionReceiver extends BroadcastReceiver {
     public static final String ACTION_DONE = "app.zest.assistant.ACTION_NOTIFY_DONE";
     public static final String ACTION_SNOOZE = "app.zest.assistant.ACTION_NOTIFY_SNOOZE";
+    public static final String ACTION_MUTE = "app.zest.assistant.ACTION_NOTIFY_MUTE";
+    public static final String ACTION_DISMISS = "app.zest.assistant.ACTION_NOTIFY_DISMISS";
+    public static final String ACTION_HABIT_ACCEPT = "app.zest.assistant.ACTION_HABIT_ACCEPT";
+    public static final String ACTION_HABIT_REJECT = "app.zest.assistant.ACTION_HABIT_REJECT";
+    public static final String ACTION_PHASE_DONE = "app.zest.assistant.ACTION_PHASE_DONE";
+    public static final String ACTION_PHASE_DELAY = "app.zest.assistant.ACTION_PHASE_DELAY";
     public static final String ACTION_LEDGER_UNDO = "app.zest.assistant.ACTION_LEDGER_UNDO";
 
     @Override
@@ -35,15 +41,34 @@ public class CcaNotificationActionReceiver extends BroadcastReceiver {
 
         String title = intent.getStringExtra(CcaNotificationReceiver.EXTRA_TITLE);
         if (title == null) title = "Zest 提醒";
+        String reminderId = intent.getStringExtra(CcaNotificationReceiver.EXTRA_REMINDER_ID);
+        String actionMode = intent.getStringExtra(CcaNotificationReceiver.EXTRA_ACTION_MODE);
 
-        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm != null && id != 0) {
-            nm.cancel(id);
+        if (!ACTION_DISMISS.equals(action)) {
+            NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null && id != 0) {
+                nm.cancel(id);
+            }
         }
 
-        String normalized = ACTION_SNOOZE.equals(action) ? "snooze" : "done";
+        String normalized;
         if (ACTION_SNOOZE.equals(action)) {
+            normalized = "snooze";
             scheduleSnooze(context, intent, id, title);
+        } else if (ACTION_MUTE.equals(action)) {
+            normalized = "mute";
+        } else if (ACTION_DISMISS.equals(action)) {
+            normalized = "dismiss";
+        } else if (ACTION_HABIT_ACCEPT.equals(action)) {
+            normalized = "habit_accept";
+        } else if (ACTION_HABIT_REJECT.equals(action)) {
+            normalized = "habit_reject";
+        } else if (ACTION_PHASE_DONE.equals(action)) {
+            normalized = "phase_done";
+        } else if (ACTION_PHASE_DELAY.equals(action)) {
+            normalized = "phase_delay";
+        } else {
+            normalized = "done";
         }
 
         JSONObject log = new JSONObject();
@@ -52,6 +77,8 @@ public class CcaNotificationActionReceiver extends BroadcastReceiver {
             log.put("notificationId", id);
             log.put("action", normalized);
             log.put("title", title);
+            log.put("reminderId", reminderId != null ? reminderId : "");
+            log.put("actionMode", actionMode != null && !actionMode.isEmpty() ? actionMode : "reminder");
             log.put("timestamp", System.currentTimeMillis());
         } catch (JSONException ignored) {}
 
@@ -70,6 +97,8 @@ public class CcaNotificationActionReceiver extends BroadcastReceiver {
         fire.putExtra(CcaNotificationReceiver.EXTRA_URGENT, src.getBooleanExtra(CcaNotificationReceiver.EXTRA_URGENT, false));
         fire.putExtra(CcaNotificationReceiver.EXTRA_DEEPLINK_URL, src.getStringExtra(CcaNotificationReceiver.EXTRA_DEEPLINK_URL));
         fire.putExtra(CcaNotificationReceiver.EXTRA_DEEPLINK_LABEL, src.getStringExtra(CcaNotificationReceiver.EXTRA_DEEPLINK_LABEL));
+        fire.putExtra(CcaNotificationReceiver.EXTRA_REMINDER_ID, src.getStringExtra(CcaNotificationReceiver.EXTRA_REMINDER_ID));
+        fire.putExtra(CcaNotificationReceiver.EXTRA_ACTION_MODE, src.getStringExtra(CcaNotificationReceiver.EXTRA_ACTION_MODE));
 
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         PendingIntent pi = PendingIntent.getBroadcast(context, id * 10 + 9, fire, flags);

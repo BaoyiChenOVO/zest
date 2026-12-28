@@ -1084,10 +1084,12 @@ public class CcaBridgePlugin extends Plugin {
         boolean urgent = Boolean.TRUE.equals(call.getBoolean("urgent", false));
         String deepLinkUrl = call.getString("deepLinkUrl", "");
         String deepLinkLabel = call.getString("deepLinkLabel", "");
+        String reminderId = call.getString("reminderId", "");
+        String actionMode = call.getString("actionMode", "reminder");
 
         Context ctx = getContext();
         long fireAt = CcaNotificationReceiver.schedule(
-            ctx, id, title, body, delaySeconds, urgent, deepLinkUrl, deepLinkLabel
+            ctx, id, title, body, delaySeconds, urgent, deepLinkUrl, deepLinkLabel, reminderId, actionMode
         );
 
         JSObject ret = new JSObject();

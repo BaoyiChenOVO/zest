@@ -30,6 +30,8 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
     public static final String EXTRA_URGENT = "urgent";
     public static final String EXTRA_DEEPLINK_URL = "deepLinkUrl";
     public static final String EXTRA_DEEPLINK_LABEL = "deepLinkLabel";
+    public static final String EXTRA_REMINDER_ID = "reminderId";
+    public static final String EXTRA_ACTION_MODE = "actionMode";
 
     public static void ensureChannels(Context ctx) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
@@ -243,10 +245,26 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
         String deepLinkUrl,
         String deepLinkLabel
     ) {
+        showNotification(ctx, id, title, body, urgent, deepLinkUrl, deepLinkLabel, "", "reminder");
+    }
+
+    public static void showNotification(
+        Context ctx,
+        int id,
+        String title,
+        String body,
+        boolean urgent,
+        String deepLinkUrl,
+        String deepLinkLabel,
+        String reminderId,
+        String actionMode
+    ) {
         ensureChannels(ctx);
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
 
+        String safeReminderId = reminderId != null ? reminderId : "";
+        String safeMode = (actionMode != null && !actionMode.trim().isEmpty()) ? actionMode.trim() : "reminder";
         String channelId = urgent ? CHANNEL_URGENT : CHANNEL_DEFAULT;
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
 
@@ -254,21 +272,13 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
         openAppIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent contentPi = PendingIntent.getActivity(ctx, id * 10 + 1, openAppIntent, flags);
 
-        Intent doneIntent = new Intent(ctx, CcaNotificationActionReceiver.class);
-        doneIntent.setAction(CcaNotificationActionReceiver.ACTION_DONE);
-        doneIntent.putExtra(EXTRA_ID, id);
-        doneIntent.putExtra(EXTRA_TITLE, title);
-        PendingIntent donePi = PendingIntent.getBroadcast(ctx, id * 10 + 2, doneIntent, flags);
-
-        Intent snoozeIntent = new Intent(ctx, CcaNotificationActionReceiver.class);
-        snoozeIntent.setAction(CcaNotificationActionReceiver.ACTION_SNOOZE);
-        snoozeIntent.putExtra(EXTRA_ID, id);
-        snoozeIntent.putExtra(EXTRA_TITLE, title);
-        snoozeIntent.putExtra(EXTRA_BODY, body);
-        snoozeIntent.putExtra(EXTRA_URGENT, urgent);
-        snoozeIntent.putExtra(EXTRA_DEEPLINK_URL, deepLinkUrl);
-        snoozeIntent.putExtra(EXTRA_DEEPLINK_LABEL, deepLinkLabel);
-        PendingIntent snoozePi = PendingIntent.getBroadcast(ctx, id * 10 + 3, snoozeIntent, flags);
+        Intent dismissIntent = new Intent(ctx, CcaNotificationActionReceiver.class);
+        dismissIntent.setAction(CcaNotificationActionReceiver.ACTION_DISMISS);
+        dismissIntent.putExtra(EXTRA_ID, id);
+        dismissIntent.putExtra(EXTRA_TITLE, title);
+        dismissIntent.putExtra(EXTRA_REMINDER_ID, safeReminderId);
+        dismissIntent.putExtra(EXTRA_ACTION_MODE, safeMode);
+        PendingIntent dismissPi = PendingIntent.getBroadcast(ctx, id * 10 + 6, dismissIntent, flags);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, channelId)
             .setSmallIcon(R.drawable.ic_cca_notify)
@@ -280,20 +290,91 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
             .setCategory(urgent ? NotificationCompat.CATEGORY_ALARM : NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
             .setContentIntent(contentPi)
-            .addAction(0, "完成", donePi)
-            .addAction(0, "推迟10分钟", snoozePi);
+            .setDeleteIntent(dismissPi);
 
-        if (deepLinkUrl != null && !deepLinkUrl.trim().isEmpty()) {
-            try {
-                Intent viewIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(deepLinkUrl.trim()));
-                viewIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                PendingIntent linkPi = PendingIntent.getActivity(ctx, id * 10 + 4, viewIntent, flags);
-                String label = (deepLinkLabel != null && !deepLinkLabel.trim().isEmpty())
-                    ? deepLinkLabel.trim()
-                    : "打开应用";
-                builder.addAction(0, label, linkPi);
-            } catch (Exception ignored) {
-                // Invalid URL scheme
+        if ("habit".equals(safeMode)) {
+            Intent acceptIntent = new Intent(ctx, CcaNotificationActionReceiver.class);
+            acceptIntent.setAction(CcaNotificationActionReceiver.ACTION_HABIT_ACCEPT);
+            acceptIntent.putExtra(EXTRA_ID, id);
+            acceptIntent.putExtra(EXTRA_TITLE, title);
+            acceptIntent.putExtra(EXTRA_REMINDER_ID, safeReminderId);
+            acceptIntent.putExtra(EXTRA_ACTION_MODE, safeMode);
+            PendingIntent acceptPi = PendingIntent.getBroadcast(ctx, id * 10 + 2, acceptIntent, flags);
+
+            Intent rejectIntent = new Intent(ctx, CcaNotificationActionReceiver.class);
+            rejectIntent.setAction(CcaNotificationActionReceiver.ACTION_HABIT_REJECT);
+            rejectIntent.putExtra(EXTRA_ID, id);
+            rejectIntent.putExtra(EXTRA_TITLE, title);
+            rejectIntent.putExtra(EXTRA_REMINDER_ID, safeReminderId);
+            rejectIntent.putExtra(EXTRA_ACTION_MODE, safeMode);
+            PendingIntent rejectPi = PendingIntent.getBroadcast(ctx, id * 10 + 3, rejectIntent, flags);
+
+            builder.addAction(0, "好，以后提醒", acceptPi)
+                .addAction(0, "不用", rejectPi);
+        } else if ("phase_check".equals(safeMode)) {
+            Intent pDoneIntent = new Intent(ctx, CcaNotificationActionReceiver.class);
+            pDoneIntent.setAction(CcaNotificationActionReceiver.ACTION_PHASE_DONE);
+            pDoneIntent.putExtra(EXTRA_ID, id);
+            pDoneIntent.putExtra(EXTRA_TITLE, title);
+            pDoneIntent.putExtra(EXTRA_REMINDER_ID, safeReminderId);
+            pDoneIntent.putExtra(EXTRA_ACTION_MODE, safeMode);
+            PendingIntent pDonePi = PendingIntent.getBroadcast(ctx, id * 10 + 2, pDoneIntent, flags);
+
+            Intent pDelayIntent = new Intent(ctx, CcaNotificationActionReceiver.class);
+            pDelayIntent.setAction(CcaNotificationActionReceiver.ACTION_PHASE_DELAY);
+            pDelayIntent.putExtra(EXTRA_ID, id);
+            pDelayIntent.putExtra(EXTRA_TITLE, title);
+            pDelayIntent.putExtra(EXTRA_REMINDER_ID, safeReminderId);
+            pDelayIntent.putExtra(EXTRA_ACTION_MODE, safeMode);
+            PendingIntent pDelayPi = PendingIntent.getBroadcast(ctx, id * 10 + 3, pDelayIntent, flags);
+
+            builder.addAction(0, "做完了", pDonePi)
+                .addAction(0, "还没，顺延15分", pDelayPi);
+        } else {
+            Intent doneIntent = new Intent(ctx, CcaNotificationActionReceiver.class);
+            doneIntent.setAction(CcaNotificationActionReceiver.ACTION_DONE);
+            doneIntent.putExtra(EXTRA_ID, id);
+            doneIntent.putExtra(EXTRA_TITLE, title);
+            doneIntent.putExtra(EXTRA_REMINDER_ID, safeReminderId);
+            doneIntent.putExtra(EXTRA_ACTION_MODE, safeMode);
+            PendingIntent donePi = PendingIntent.getBroadcast(ctx, id * 10 + 2, doneIntent, flags);
+
+            Intent snoozeIntent = new Intent(ctx, CcaNotificationActionReceiver.class);
+            snoozeIntent.setAction(CcaNotificationActionReceiver.ACTION_SNOOZE);
+            snoozeIntent.putExtra(EXTRA_ID, id);
+            snoozeIntent.putExtra(EXTRA_TITLE, title);
+            snoozeIntent.putExtra(EXTRA_BODY, body);
+            snoozeIntent.putExtra(EXTRA_URGENT, urgent);
+            snoozeIntent.putExtra(EXTRA_DEEPLINK_URL, deepLinkUrl);
+            snoozeIntent.putExtra(EXTRA_DEEPLINK_LABEL, deepLinkLabel);
+            snoozeIntent.putExtra(EXTRA_REMINDER_ID, safeReminderId);
+            snoozeIntent.putExtra(EXTRA_ACTION_MODE, safeMode);
+            PendingIntent snoozePi = PendingIntent.getBroadcast(ctx, id * 10 + 3, snoozeIntent, flags);
+
+            builder.addAction(0, "完成", donePi)
+                .addAction(0, "推迟10分", snoozePi);
+
+            if (deepLinkUrl != null && !deepLinkUrl.trim().isEmpty()) {
+                try {
+                    Intent viewIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(deepLinkUrl.trim()));
+                    viewIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    PendingIntent linkPi = PendingIntent.getActivity(ctx, id * 10 + 4, viewIntent, flags);
+                    String label = (deepLinkLabel != null && !deepLinkLabel.trim().isEmpty())
+                        ? deepLinkLabel.trim()
+                        : "打开应用";
+                    builder.addAction(0, label, linkPi);
+                } catch (Exception ignored) {
+                    // Invalid URL scheme
+                }
+            } else {
+                Intent muteIntent = new Intent(ctx, CcaNotificationActionReceiver.class);
+                muteIntent.setAction(CcaNotificationActionReceiver.ACTION_MUTE);
+                muteIntent.putExtra(EXTRA_ID, id);
+                muteIntent.putExtra(EXTRA_TITLE, title);
+                muteIntent.putExtra(EXTRA_REMINDER_ID, safeReminderId);
+                muteIntent.putExtra(EXTRA_ACTION_MODE, safeMode);
+                PendingIntent mutePi = PendingIntent.getBroadcast(ctx, id * 10 + 5, muteIntent, flags);
+                builder.addAction(0, "不用提醒这类", mutePi);
             }
         }
 
@@ -310,9 +391,24 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
         String deepLinkUrl,
         String deepLinkLabel
     ) {
+        return schedule(ctx, id, title, body, delaySeconds, urgent, deepLinkUrl, deepLinkLabel, "", "reminder");
+    }
+
+    public static long schedule(
+        Context ctx,
+        int id,
+        String title,
+        String body,
+        int delaySeconds,
+        boolean urgent,
+        String deepLinkUrl,
+        String deepLinkLabel,
+        String reminderId,
+        String actionMode
+    ) {
         long fireAt = System.currentTimeMillis() + Math.max(0, delaySeconds) * 1000L;
         if (delaySeconds <= 0) {
-            showNotification(ctx, id, title, body, urgent, deepLinkUrl, deepLinkLabel);
+            showNotification(ctx, id, title, body, urgent, deepLinkUrl, deepLinkLabel, reminderId, actionMode);
             return fireAt;
         }
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
@@ -324,6 +420,8 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
             intent.putExtra(EXTRA_URGENT, urgent);
             intent.putExtra(EXTRA_DEEPLINK_URL, deepLinkUrl);
             intent.putExtra(EXTRA_DEEPLINK_LABEL, deepLinkLabel);
+            intent.putExtra(EXTRA_REMINDER_ID, reminderId != null ? reminderId : "");
+            intent.putExtra(EXTRA_ACTION_MODE, actionMode != null && !actionMode.isEmpty() ? actionMode : "reminder");
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
             PendingIntent pi = PendingIntent.getBroadcast(ctx, id, intent, flags);
             try {
@@ -347,6 +445,8 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
         boolean urgent = intent.getBooleanExtra(EXTRA_URGENT, false);
         String deepLinkUrl = intent.getStringExtra(EXTRA_DEEPLINK_URL);
         String deepLinkLabel = intent.getStringExtra(EXTRA_DEEPLINK_LABEL);
-        showNotification(context, id, title, body, urgent, deepLinkUrl, deepLinkLabel);
+        String reminderId = intent.getStringExtra(EXTRA_REMINDER_ID);
+        String actionMode = intent.getStringExtra(EXTRA_ACTION_MODE);
+        showNotification(context, id, title, body, urgent, deepLinkUrl, deepLinkLabel, reminderId, actionMode);
     }
 }

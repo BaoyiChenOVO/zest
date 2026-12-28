@@ -337,13 +337,16 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
             String dlUrl = intent.getStringExtra(EXTRA_DEEPLINK_URL);
             String dlLabel = intent.getStringExtra(EXTRA_DEEPLINK_LABEL);
             int notifId = 5_000_000 + (Math.abs((id != null ? id + (isLead ? "L" : "M") : String.valueOf(System.currentTimeMillis())).hashCode()) % 500_000);
+            String actionMode = (id != null && id.startsWith("phase-")) ? "phase_check" : "reminder";
             CcaNotificationReceiver.showNotification(
                 appCtx, notifId,
                 title != null && !title.isEmpty() ? title : "Zest 提醒",
                 body != null && !body.isEmpty() ? body : "到了你记下的时间啦～",
                 urgent,
                 dlUrl != null ? dlUrl : "",
-                dlLabel != null ? dlLabel : ""
+                dlLabel != null ? dlLabel : "",
+                id != null ? id : "",
+                actionMode
             );
             // Auto-advance repeating reminders when the main due time fires
             if (!isLead && id != null && !id.isEmpty()) {

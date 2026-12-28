@@ -1,6 +1,8 @@
 import { ccaBridge } from '../bridge/ccaBridge';
 import { DEFAULT_PROACTIVE_CONFIG, STORAGE_KEYS } from '../data/defaults';
+import { formatRenderSummaryForLlm, verifyPluginInHeadlessSandbox } from '../agent/pluginVerifier';
 import { dispatchBusEvent } from '../plugins/runtime/capabilityBus';
+import { getPluginTelemetry } from '../plugins/runtime/telemetry';
 import type {
   CalendarEventItem,
   CapturedEvent,
@@ -32,6 +34,7 @@ import {
   getLocalPluginByIdSync,
   listLocalPluginsSync,
   markPickupCollectedHub,
+  rollbackLocalPluginSync,
   sanitizePluginPermissions,
   saveBriefingConfig,
   savePluginData,
@@ -41,6 +44,29 @@ import {
   upsertReminderByTitle,
 } from './hub';
 import { addLedgerEntry, deleteLedgerEntry, LEDGER_CATEGORIES } from './ledger';
+import {
+  clearAgendaBucket,
+  collectAgenda,
+  formatAgendaClock,
+  publishAgenda,
+  removeAgendaItems,
+} from './agenda';
+import { readLocalPluginDataSync } from './hub';
+import { loadAutoRemindConfig, saveAutoRemindConfig } from './proactivePlanner';
+import { getLastPlannedReminders, runProactivePlanner } from './proactiveRunner';
+import { applyPhaseShift, getActivePhaseShift } from './behaviorLog';
+import {
+  confirmHabitRule,
+  forgetHabitRule,
+  loadHabits,
+  rejectHabitRule,
+  repeatLabelZh,
+  runHabitMiningIfDue,
+  updateHabitRule,
+  type HabitRepeat,
+  type HabitStatus,
+} from './habitMiner';
+import { runWeeklyReportIfDue } from './weeklyReport';
 import {
   deleteMemoryFactFromNative,
   forgetMemoryFact,
@@ -74,18 +100,27 @@ export const BUILTIN_TIMER_SET_TOOL = 'zest_timer_set';
 export const BUILTIN_NOTIFY_SCHEDULE_TOOL = 'zest_notify_schedule';
 export const BUILTIN_PROACTIVE_GET_TOOL = 'zest_proactive_get';
 export const BUILTIN_PROACTIVE_UPDATE_TOOL = 'zest_proactive_update';
+export const BUILTIN_AGENDA_TODAY_TOOL = 'zest_agenda_today';
+export const BUILTIN_AGENDA_PUBLISH_TOOL = 'zest_agenda_publish';
+export const BUILTIN_PROACTIVE_TUNE_TOOL = 'zest_proactive_tune';
+export const BUILTIN_HABIT_LIST_TOOL = 'zest_habit_list';
+export const BUILTIN_HABIT_MANAGE_TOOL = 'zest_habit_manage';
 export const BUILTIN_MEMORY_LIST_TOOL = 'zest_memory_list';
 export const BUILTIN_MEMORY_SAVE_TOOL = 'zest_memory_save';
 export const BUILTIN_MEMORY_FORGET_TOOL = 'zest_memory_forget';
 export const BUILTIN_PLUGIN_LIST_TOOL = 'zest_plugin_list';
 export const BUILTIN_PLUGIN_GET_TOOL = 'zest_plugin_get';
+export const BUILTIN_PLUGIN_PLAN_TOOL = 'zest_plugin_plan';
 export const BUILTIN_PLUGIN_SAVE_TOOL = 'zest_plugin_save';
+export const BUILTIN_PLUGIN_PATCH_TOOL = 'zest_plugin_patch';
+export const BUILTIN_PLUGIN_ROLLBACK_TOOL = 'zest_plugin_rollback';
 export const BUILTIN_PLUGIN_DELETE_TOOL = 'zest_plugin_delete';
 export const BUILTIN_PLUGIN_DATA_GET_TOOL = 'zest_plugin_data_get';
 export const BUILTIN_PLUGIN_DATA_SET_TOOL = 'zest_plugin_data_set';
+export const BUILTIN_PLUGIN_INSPECT_TOOL = 'zest_plugin_inspect';
 
 // Keep low-risk auto-approval policy unchanged as requested by user
-const LOW_RISK_PLUGIN_PERMS = new Set<CCAPermission>(['assistant', 'notify', 'reminders']);
+const LOW_RISK_PLUGIN_PERMS = new Set<CCAPermission>(['assistant', 'notify', 'reminders', 'agenda']);
 
 const VALID_REPEATS = new Set<ReminderRepeat>(['none', 'daily', 'weekdays', 'weekends', 'weekly', 'monthly']);
 const VALID_CATEGORIES = new Set<ProactiveCategory>([
@@ -103,6 +138,7 @@ export interface BuiltinToolExecContext {
   onPickupsChanged?: () => void;
   onMarkPickupCollected?: (keys: string[]) => void;
   onProactiveChanged?: () => void;
+  onAgendaChanged?: () => void;
   onLedgerChanged?: () => void;
   onPluginsChanged?: () => void;
   onPluginSaved?: (meta: { id: string; name: string; description?: string; icon?: string; permissions: CCAPermission[]; placement: 'card' | 'page'; html: string }) => void;
@@ -193,15 +229,24 @@ export function describeBuiltinToolStep(toolName: string, args: Record<string, u
     case BUILTIN_NOTIFY_SCHEDULE_TOOL: return `正在预约锁屏提醒${label}`;
     case BUILTIN_PROACTIVE_GET_TOOL: return '正在查看主动关怀设置';
     case BUILTIN_PROACTIVE_UPDATE_TOOL: return '正在更新主动关怀设置';
+    case BUILTIN_AGENDA_TODAY_TOOL: return '正在查看今日安排与自动提醒';
+    case BUILTIN_AGENDA_PUBLISH_TOOL: return '正在更新今日安排总表';
+    case BUILTIN_PROACTIVE_TUNE_TOOL: return '正在调整主动提醒策略';
+    case BUILTIN_HABIT_LIST_TOOL: return '正在查看记住的习惯';
+    case BUILTIN_HABIT_MANAGE_TOOL: return '正在更新习惯与提醒节奏';
     case BUILTIN_MEMORY_LIST_TOOL: return '正在查阅长期记忆';
     case BUILTIN_MEMORY_SAVE_TOOL: return '正在记住这条信息';
     case BUILTIN_MEMORY_FORGET_TOOL: return '正在清理相关记忆';
     case BUILTIN_PLUGIN_LIST_TOOL: return '正在查看本地插件列表';
     case BUILTIN_PLUGIN_GET_TOOL: return '正在读取插件源码与数据';
-    case BUILTIN_PLUGIN_SAVE_TOOL: return `正在保存插件${label}`;
+    case BUILTIN_PLUGIN_PLAN_TOOL: return `正在规划插件架构${label}`;
+    case BUILTIN_PLUGIN_SAVE_TOOL: return `正在验证并保存插件${label}`;
+    case BUILTIN_PLUGIN_PATCH_TOOL: return `正在局部修改并验证插件${label}`;
+    case BUILTIN_PLUGIN_ROLLBACK_TOOL: return '正在回退插件至上一版本';
     case BUILTIN_PLUGIN_DELETE_TOOL: return '正在删除本地插件';
     case BUILTIN_PLUGIN_DATA_GET_TOOL: return '正在读取插件存储数据';
     case BUILTIN_PLUGIN_DATA_SET_TOOL: return '正在写入插件存储数据';
+    case BUILTIN_PLUGIN_INSPECT_TOOL: return '正在无头沙箱真数据渲染检查';
     default: return `正在调用 ${toolName}`;
   }
 }
@@ -591,6 +636,107 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
         },
       }
     ),
+    // --- Unified Agenda & Proactive Auto-Reminders ---
+    mkTool(
+      BUILTIN_AGENDA_TODAY_TOOL,
+      '今日安排与自动提醒',
+      'local-agenda',
+      '查看统一「今日安排」总表（汇总一日编排/日程插件、待办计划、日历、聊天安排）以及当前自动排好的锁屏提醒。需要了解用户今天接下来安排或排查为何没提醒时调用。',
+      {
+        type: 'object',
+        properties: {
+          replan: { type: 'boolean', description: '是否立即重新生成自动提醒排期（默认 false）' },
+          horizonHours: { type: 'number', description: '查看未来多少小时内的安排（默认 36）' },
+        },
+      }
+    ),
+    mkTool(
+      BUILTIN_AGENDA_PUBLISH_TOOL,
+      '今日安排总表',
+      'local-agenda',
+      '把用户聊到的明确时间安排/一日编排写入统一「今日安排」总表，并立即自动排好提前锁屏提醒。也支持按标题移除或清空聊天来源的安排。',
+      {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['publish', 'remove', 'clear'], description: '默认 publish' },
+          replace: { type: 'boolean', description: 'publish 时是否替换旧的聊天来源安排（默认 false，增量合并）' },
+          matchTitle: { type: 'string', description: 'remove 时按标题模糊匹配要移除的安排' },
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                title: { type: 'string', description: '安排标题' },
+                startTime: { type: 'string', description: '开始时间（"HH:MM" 或带 +08:00 的 ISO 字符串）' },
+                endTime: { type: 'string', description: '结束时间（可选）' },
+                location: { type: 'string', description: '地点/教室（可选）' },
+                bring: { type: 'array', items: { type: 'string' }, description: '要带的物品列表（可选）' },
+                note: { type: 'string', description: '备注（可选）' },
+                kind: { type: 'string', enum: ['event', 'deadline', 'task'] },
+                priority: { type: 'string', enum: ['normal', 'high'] },
+                leadMinutes: { type: 'number', description: '提前提醒分钟数（可选）' },
+              },
+              required: ['title', 'startTime'],
+            },
+          },
+        },
+      }
+    ),
+    mkTool(
+      BUILTIN_PROACTIVE_TUNE_TOOL,
+      '主动提醒策略',
+      'local-proactive',
+      '用自然语言调整主动自动提醒策略：开关、每小时/每天上限、合并窗口、默认/出门提前量、静音某类关键词、取消静音、LLM 文案开关、免打扰时段，并立即重排。',
+      {
+        type: 'object',
+        properties: {
+          enabled: { type: 'boolean' },
+          maxPerHour: { type: 'number', description: '每小时最多几条（1-10，紧急不受限）' },
+          maxPerDay: { type: 'number', description: '每天最多几条（1-50，紧急不受限）' },
+          mergeWindowMinutes: { type: 'number', description: '多少分钟内的多条合并成一条（0-60）' },
+          defaultLeadMinutes: { type: 'number', description: '普通安排提前分钟数（0-180）' },
+          departLeadMinutes: { type: 'number', description: '需出门/带东西的安排提前分钟数（0-240）' },
+          muteKeyword: { type: 'string', description: '追加静音关键词，如「喝水」「健身」' },
+          unmuteKeyword: { type: 'string', description: '移除某个静音关键词' },
+          clearMuted: { type: 'boolean', description: '清空全部静音关键词' },
+          llmCopy: { type: 'boolean', description: '是否让 AI 写个性化提醒文案' },
+          quietHoursEnabled: { type: 'boolean' },
+          quietStart: { type: 'string', description: '免打扰开始时间 HH:MM' },
+          quietEnd: { type: 'string', description: '免打扰结束时间 HH:MM' },
+        },
+      }
+    ),
+    // --- Habits, Phase Shift & Weekly Report ---
+    mkTool(
+      BUILTIN_HABIT_LIST_TOOL,
+      '习惯与节奏',
+      'local-habits',
+      '查看 Zest 学到的所有习惯（已确认/待确认/已暂停）以及今天是否存在阶段顺延。用户问「你记住了我哪些习惯」时调用。',
+      { type: 'object', properties: {} }
+    ),
+    mkTool(
+      BUILTIN_HABIT_MANAGE_TOOL,
+      '习惯与节奏管理',
+      'local-habits',
+      '管理学到的习惯或触发节奏操作：confirm(确认习惯)/reject(不要该习惯)/update(改时间/频率/提前量/暂停)/forget(彻底忘记)/mine(立刻总结最近习惯)/phase_delay(把今天后续提醒顺延 N 分钟)/weekly_report(生成本周习惯周报)。',
+      {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['confirm', 'reject', 'update', 'forget', 'mine', 'phase_delay', 'weekly_report'],
+          },
+          target: { type: 'string', description: '习惯 id 或标题关键词' },
+          title: { type: 'string', description: 'update 时新标题，或 phase_delay 时原因名称' },
+          time: { type: 'string', description: 'update 时新时间 HH:MM' },
+          repeat: { type: 'string', enum: ['daily', 'weekdays', 'weekends'] },
+          leadMinutes: { type: 'number', description: 'update 时提前提醒分钟数' },
+          status: { type: 'string', enum: ['confirmed', 'paused'] },
+          delayMinutes: { type: 'number', description: 'phase_delay 时顺延分钟数（默认 15）' },
+        },
+        required: ['action'],
+      }
+    ),
     // --- Long-Term Memory ---
     mkTool(
       BUILTIN_MEMORY_LIST_TOOL,
@@ -651,10 +797,29 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       }
     ),
     mkTool(
+      BUILTIN_PLUGIN_PLAN_TOOL,
+      '本地插件规划',
+      'local-plugins',
+      '开发新微插件前必先调用此工具输出简洁蓝图（数据结构、权限、页面分区与交互校验点），确认方案后再调用 zest_plugin_save 编写代码。',
+      {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '英文短横线 slug' },
+          name: { type: 'string', description: '插件中文名' },
+          goals: { type: 'string', description: '核心目标一句话' },
+          storageKeys: { type: 'array', items: { type: 'string' }, description: '要存入 window.cca.storage 的键名列表' },
+          uiSections: { type: 'array', items: { type: 'string' }, description: '页面区块规划' },
+          permissions: { type: 'array', items: { type: 'string' }, description: '最小必要权限（默认 ["notify"]）' },
+          checks: { type: 'array', items: { type: 'string' }, description: '要验证的关键交互点' },
+        },
+        required: ['id', 'name', 'goals'],
+      }
+    ),
+    mkTool(
       BUILTIN_PLUGIN_SAVE_TOOL,
       '本地插件',
       'local-plugins',
-      '创建或更新一个运行在 CSP iframe 沙箱中的本地 HTML 微插件。内置 window.cca API：storage.get/set/remove/getAll、toast、clipboard、reminders/plans(需reminders权限)、pickups/sms/inbox(需inbox.read)、ledger(免权限)、calendar.list/create、alarm/timer、notify、bus.emit/on、capabilities.list。默认 permissions 传 ["notify"]；高风险权限会保留为待审批并在聊天卡片上提供「批准并打开」。',
+      '创建或全量更新一个运行在 CSP iframe 沙箱中的本地 HTML 微插件。保存前会自动执行【静态规则检查 + JS 语法校验 + 无头沙箱加载/DOM/按钮点击冒烟自检】，未通过会返回 PLUGIN_VERIFY_FAILED 并拒绝保存！注意：提示用 window.cca.toast(...)（勿用 ui.toast），存储用异步 await window.cca.storage.get/set（禁 localStorage），禁 alert/confirm/prompt，禁外网 CDN/fetch。',
       {
         type: 'object',
         properties: {
@@ -667,7 +832,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
             type: 'array',
             items: { type: 'string' },
             description:
-              '可选权限数组（仅允许 assistant/notify/deeplink/calendar.read/calendar.write/inbox.read/alarm/reminders/tasks/plugins.bridge）。storage、ledger 与 toast 无需声明权限。',
+              '可选权限数组（仅允许 assistant/notify/deeplink/calendar.read/calendar.write/inbox.read/alarm/reminders/agenda/tasks/plugins.bridge）。storage、ledger 与 toast 无需声明权限。',
           },
           html: {
             type: 'string',
@@ -675,6 +840,44 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
           },
         },
         required: ['id', 'name', 'html'],
+      }
+    ),
+    mkTool(
+      BUILTIN_PLUGIN_PATCH_TOOL,
+      '本地插件局部修改',
+      'local-plugins',
+      '对已有微插件 HTML 做精确局部 Search & Replace 修改（无需重写整篇代码），会自动保留上一版快照并执行完整沙箱自检。修改小功能或修 Bug 时优先使用此工具！',
+      {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '已有插件 id' },
+          target: { type: 'string', description: '单处修改：要替换的原始精确文本' },
+          replacement: { type: 'string', description: '单处修改：替换后的新文本' },
+          edits: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                target: { type: 'string' },
+                replacement: { type: 'string' },
+              },
+              required: ['target', 'replacement'],
+            },
+            description: '批量局部修改数组（与单处 target/replacement 二选一）',
+          },
+        },
+        required: ['id'],
+      }
+    ),
+    mkTool(
+      BUILTIN_PLUGIN_ROLLBACK_TOOL,
+      '本地插件回滚',
+      'local-plugins',
+      '将本地微插件回滚到上一次修改前的快照版本（最多保留最近 5 个历史快照）。',
+      {
+        type: 'object',
+        properties: { id: { type: 'string', description: '插件 id' } },
+        required: ['id'],
       }
     ),
     mkTool(
@@ -706,7 +909,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_PLUGIN_DATA_SET_TOOL,
       '本地插件',
       'local-plugins',
-      '写入或删除某个本地微插件的持久存储数据。',
+      '写入或删除某个本地微插件的持久存储数据（与插件内 window.cca.storage 完全同源实时互通）。写入前建议先用 zest_plugin_get 查看该插件的 storageTypes 与源码解析方式；写入后会自动跑只读 Dry-Run 真数据渲染预览。',
       {
         type: 'object',
         properties: {
@@ -717,10 +920,65 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
         },
         required: ['id', 'key'],
       }
+    ),
+    mkTool(
+      BUILTIN_PLUGIN_INSPECT_TOOL,
+      '本地插件真渲染自检',
+      'local-plugins',
+      '在 390px 只读 Dry-Run 无头沙箱中加载真实 storage 数据运行指定插件，返回 JS 报错、插件实际读取了哪些 storage key、页面真实可见文本预览以及横向溢出/按钮热区/对比度/重叠体检报告（不修改数据、不触发通知或闹钟）。',
+      {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '插件 id' },
+          theme: { type: 'string', enum: ['light', 'dark'], description: '可选预览主题，默认 light' },
+        },
+        required: ['id'],
+      }
     )
   );
 
   return tools;
+}
+
+export function isJsonEncodedObjectOrArray(val: unknown): boolean {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return false;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return typeof parsed === 'object' && parsed !== null;
+  } catch {
+    return false;
+  }
+}
+
+export function describeStorageValueType(val: unknown): string {
+  if (val === null) return 'null';
+  if (Array.isArray(val)) return 'array';
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) return 'json-string(array)';
+        if (typeof parsed === 'object' && parsed !== null) return 'json-string(object)';
+      } catch {
+        // plain string
+      }
+    }
+    return 'string';
+  }
+  return typeof val;
+}
+
+export function detectPluginStorageExpectsJsonString(html: string): boolean {
+  const src = String(html || '');
+  if (/storage\.set\s*\([^)]*JSON\.stringify\s*\(/s.test(src)) return true;
+  if (/storage\.get\s*\([\s\S]{0,160}JSON\.parse\s*\(/s.test(src)) {
+    const hasGuard = /typeof\s+\w+\s*===\s*['"]string['"]|Array\.isArray\s*\(/.test(src);
+    if (!hasGuard) return true;
+  }
+  return false;
 }
 
 export function isBuiltinTool(def: McpToolDefinition): boolean {
@@ -1110,6 +1368,225 @@ export async function executeBuiltinTool(
     return { ok: true, text: `已更新主动关怀设置：${JSON.stringify({ ...patch, ...bPatch })}` };
   }
 
+  // --- Unified Agenda & Proactive Auto-Reminders ---
+  if (def.toolName === BUILTIN_AGENDA_TODAY_TOOL) {
+    const replan = args.replan === true;
+    const horizonHours = Math.max(4, Math.min(168, Number(args.horizonHours) || 36));
+    const planRes = await fetchPlans(conn);
+    const plugins = listLocalPluginsSync().map((p) => ({
+      id: p.id,
+      name: p.name,
+      data: readLocalPluginDataSync(p.id),
+    }));
+    const agenda = collectAgenda({
+      now: Date.now(),
+      plugins,
+      plans: planRes.items,
+      calendarEvents: ctx.calendarEvents,
+      horizonHours,
+    });
+    let replanNote = '';
+    if (replan && ctx.settings) {
+      const rp = await runProactivePlanner(ctx.settings, {
+        calendarEvents: ctx.calendarEvents,
+        force: true,
+        reason: 'tool',
+      });
+      ctx.onRemindersChanged?.();
+      replanNote = `\n（已重排自动提醒：共 ${rp.planned.length} 条${rp.usedLlm > 0 ? `，AI 新写 ${rp.usedLlm} 条文案` : ''}）`;
+    }
+    const planned = getLastPlannedReminders();
+    const agendaText = agenda.length === 0
+      ? '暂无带时间的安排。'
+      : agenda.map((it) => {
+          const extras: string[] = [];
+          if (it.location) extras.push(`@${it.location}`);
+          if (it.bring?.length) extras.push(`带:${it.bring.join('/')}`);
+          if (it.priority === 'high') extras.push('高优');
+          return `- ${formatAgendaClock(it.startAt)}${it.endAt ? `-${formatAgendaClock(it.endAt)}` : ''} ${it.title}${extras.length ? `（${extras.join(' · ')}）` : ''} [${it.sourceLabel || it.source}]`;
+        }).join('\n');
+    const plannedText = planned.length === 0
+      ? '暂无已排期的自动提醒。'
+      : planned.map((p) => `- ${formatAgendaClock(p.fireAt)} 推送：${p.title}${p.body ? ` —— ${p.body}` : ''}`).join('\n');
+    const cfg = loadAutoRemindConfig();
+    return {
+      ok: true,
+      text: `今日安排总表（未来 ${horizonHours}h，共 ${agenda.length} 项）：\n${agendaText}\n\n当前自动提醒（开关=${cfg.enabled ? '开' : '关'}，上限 ${cfg.maxPerHour}/h · ${cfg.maxPerDay}/d${cfg.mutedKeywords.length ? `，静音=${cfg.mutedKeywords.join('/')}` : ''}）：\n${plannedText}${replanNote}`,
+    };
+  }
+
+  if (def.toolName === BUILTIN_AGENDA_PUBLISH_TOOL) {
+    const action = String(args.action || 'publish').toLowerCase();
+    let msg = '';
+    if (action === 'clear') {
+      clearAgendaBucket('chat');
+      msg = '已清空聊天来源的安排。';
+    } else if (action === 'remove') {
+      const matchTitle = String(args.matchTitle || '').trim();
+      const removed = removeAgendaItems({ title: matchTitle });
+      msg = removed > 0 ? `已从今日安排总表移除 ${removed} 条匹配「${matchTitle}」的记录。` : `未找到匹配「${matchTitle}」的安排。`;
+    } else {
+      const rawItems = Array.isArray(args.items) ? args.items : [];
+      if (rawItems.length === 0) return { ok: false, text: '失败：publish 需要非空 items 数组。' };
+      const res = publishAgenda('chat', rawItems, {
+        source: 'chat',
+        label: '聊天安排',
+        replace: args.replace === true,
+      });
+      msg = `已写入今日安排总表：接收 ${res.accepted} 条${res.rejected > 0 ? `（跳过 ${res.rejected} 条无效项）` : ''}。`;
+    }
+    dispatchBusEvent('agenda.changed', { bucket: 'chat', action }, 'llm');
+    ctx.onAgendaChanged?.();
+    if (ctx.settings) {
+      const rp = await runProactivePlanner(ctx.settings, {
+        calendarEvents: ctx.calendarEvents,
+        force: true,
+        reason: 'chat_publish',
+      });
+      ctx.onRemindersChanged?.();
+      msg += `已自动重排锁屏提醒（共 ${rp.planned.length} 条）。`;
+    }
+    return { ok: true, text: msg };
+  }
+
+  if (def.toolName === BUILTIN_PROACTIVE_TUNE_TOOL) {
+    const cur = loadAutoRemindConfig();
+    const patch: Parameters<typeof saveAutoRemindConfig>[0] = {};
+    if (args.enabled !== undefined) patch.enabled = Boolean(args.enabled);
+    if (args.llmCopy !== undefined) patch.llmCopy = Boolean(args.llmCopy);
+    if (args.maxPerHour !== undefined) patch.maxPerHour = Number(args.maxPerHour);
+    if (args.maxPerDay !== undefined) patch.maxPerDay = Number(args.maxPerDay);
+    if (args.mergeWindowMinutes !== undefined) patch.mergeWindowMinutes = Number(args.mergeWindowMinutes);
+    if (args.defaultLeadMinutes !== undefined) patch.defaultLeadMinutes = Number(args.defaultLeadMinutes);
+    if (args.departLeadMinutes !== undefined) patch.departLeadMinutes = Number(args.departLeadMinutes);
+
+    let muted = [...cur.mutedKeywords];
+    if (args.clearMuted === true) muted = [];
+    if (typeof args.unmuteKeyword === 'string' && args.unmuteKeyword.trim()) {
+      const target = args.unmuteKeyword.trim().toLowerCase();
+      muted = muted.filter((k) => k.toLowerCase() !== target);
+    }
+    if (typeof args.muteKeyword === 'string' && args.muteKeyword.trim()) {
+      muted.push(args.muteKeyword.trim());
+    }
+    if (args.clearMuted === true || args.unmuteKeyword !== undefined || args.muteKeyword !== undefined) {
+      patch.mutedKeywords = muted;
+    }
+
+    const next = saveAutoRemindConfig(patch);
+
+    const quietPatch: Record<string, unknown> = {};
+    if (args.quietHoursEnabled !== undefined) quietPatch.quietHoursEnabled = Boolean(args.quietHoursEnabled);
+    if (typeof args.quietStart === 'string' && args.quietStart.trim()) quietPatch.quietStart = args.quietStart.trim();
+    if (typeof args.quietEnd === 'string' && args.quietEnd.trim()) quietPatch.quietEnd = args.quietEnd.trim();
+    if (Object.keys(quietPatch).length > 0) {
+      await saveProactiveConfig(conn, quietPatch);
+    }
+
+    ctx.onProactiveChanged?.();
+    let replanInfo = '';
+    if (ctx.settings) {
+      const rp = await runProactivePlanner(ctx.settings, {
+        calendarEvents: ctx.calendarEvents,
+        force: true,
+        reason: 'tune',
+      });
+      ctx.onRemindersChanged?.();
+      replanInfo = `，已重排自动提醒（当前 ${rp.planned.length} 条）`;
+    }
+    return {
+      ok: true,
+      text: `已调整主动提醒策略：开关=${next.enabled ? '开' : '关'}，上限 ${next.maxPerHour} 条/小时、${next.maxPerDay} 条/天，${next.mergeWindowMinutes} 分钟内合并，提前量 普通 ${next.defaultLeadMinutes} 分钟 / 出门 ${next.departLeadMinutes} 分钟，AI 文案=${next.llmCopy ? '开' : '关'}${next.mutedKeywords.length ? `，已静音：${next.mutedKeywords.join('、')}` : ''}${Object.keys(quietPatch).length ? `，免打扰=${JSON.stringify(quietPatch)}` : ''}${replanInfo}。`,
+    };
+  }
+
+  // --- Habits, Phase Shift & Weekly Report ---
+  if (def.toolName === BUILTIN_HABIT_LIST_TOOL) {
+    const habits = loadHabits();
+    const confirmed = habits.filter((h) => h.status === 'confirmed');
+    const pending = habits.filter((h) => h.status === 'pending');
+    const paused = habits.filter((h) => h.status === 'paused');
+    const shift = getActivePhaseShift();
+    const fmt = (list: typeof habits) => list.map((h) =>
+      `- id=${h.id} | ${h.title}（${repeatLabelZh(h.repeat)} ${h.time}，提前 ${h.leadMinutes} 分，出现 ${h.occurrences} 次）`
+    ).join('\n');
+    const parts: string[] = [];
+    parts.push(`已确认习惯（${confirmed.length}）：\n${confirmed.length ? fmt(confirmed) : '暂无'}`);
+    if (pending.length) parts.push(`待你确认的习惯（${pending.length}）：\n${fmt(pending)}`);
+    if (paused.length) parts.push(`已暂停（${paused.length}）：\n${fmt(paused)}`);
+    if (shift) parts.push(`今日顺延状态：后续安排已顺延 +${shift.shiftMinutes} 分钟（原因：${shift.reasonTitle}）`);
+    return { ok: true, text: parts.join('\n\n') };
+  }
+
+  if (def.toolName === BUILTIN_HABIT_MANAGE_TOOL) {
+    const action = String(args.action || '').trim().toLowerCase();
+    const target = String(args.target || args.title || '').trim();
+    if (action === 'confirm') {
+      const res = confirmHabitRule(target);
+      if (!res.ok || !res.habit) return { ok: false, text: `未找到待确认习惯：${target}` };
+      if (ctx.settings) await runProactivePlanner(ctx.settings, { calendarEvents: ctx.calendarEvents, force: true, reason: 'habit_confirm' });
+      ctx.onRemindersChanged?.();
+      return { ok: true, text: `已确认习惯「${res.habit.title}」（${repeatLabelZh(res.habit.repeat)} ${res.habit.time}），以后会自动提前 ${res.habit.leadMinutes} 分钟提醒你。` };
+    }
+    if (action === 'reject') {
+      const res = rejectHabitRule(target);
+      return res.ok && res.habit
+        ? { ok: true, text: `好的，不会再把「${res.habit.title}」设为自动提醒。` }
+        : { ok: false, text: `未找到习惯：${target}` };
+    }
+    if (action === 'update') {
+      const repRaw = typeof args.repeat === 'string' ? args.repeat : undefined;
+      const repeat: HabitRepeat | undefined = repRaw === 'daily' || repRaw === 'weekdays' || repRaw === 'weekends' ? repRaw : undefined;
+      const stRaw = typeof args.status === 'string' ? args.status : undefined;
+      const status: HabitStatus | undefined = stRaw === 'confirmed' || stRaw === 'paused' ? stRaw : undefined;
+      const res = updateHabitRule(target, {
+        title: typeof args.title === 'string' ? args.title : undefined,
+        time: typeof args.time === 'string' ? args.time : undefined,
+        repeat,
+        leadMinutes: args.leadMinutes !== undefined ? Number(args.leadMinutes) : undefined,
+        status,
+      });
+      if (!res.ok || !res.habit) return { ok: false, text: `未找到习惯：${target}` };
+      if (ctx.settings) await runProactivePlanner(ctx.settings, { calendarEvents: ctx.calendarEvents, force: true, reason: 'habit_update' });
+      ctx.onRemindersChanged?.();
+      return { ok: true, text: `已更新习惯「${res.habit.title}」：${repeatLabelZh(res.habit.repeat)} ${res.habit.time}，提前 ${res.habit.leadMinutes} 分钟，状态=${res.habit.status}。` };
+    }
+    if (action === 'forget') {
+      const res = forgetHabitRule(target);
+      if (!res.ok) return { ok: false, text: `未找到要忘记的习惯：${target}` };
+      if (ctx.settings) await runProactivePlanner(ctx.settings, { calendarEvents: ctx.calendarEvents, force: true, reason: 'habit_forget' });
+      ctx.onRemindersChanged?.();
+      return { ok: true, text: `已彻底忘记习惯「${res.removedTitle}」并取消后续自动提醒。` };
+    }
+    if (action === 'mine') {
+      if (!ctx.settings) return { ok: false, text: '缺少上下文，暂无法总结习惯。' };
+      const res = await runHabitMiningIfDue(ctx.settings, { force: true });
+      if (res.newPending.length === 0) return { ok: true, text: '扫描完最近 14 天的日常，暂时还没有新出现的稳定规律（需要同类事件在相近时间出现 ≥3 天）。' };
+      return {
+        ok: true,
+        text: `新发现 ${res.newPending.length} 个可能习惯（等你确认后再固化）：\n` +
+          res.newPending.map((h) => `- ${h.title}（${repeatLabelZh(h.repeat)} ${h.time}，出现 ${h.occurrences} 次）`).join('\n'),
+      };
+    }
+    if (action === 'phase_delay') {
+      const mins = Math.max(5, Math.min(120, Number(args.delayMinutes) || 15));
+      const shift = applyPhaseShift(Date.now(), mins, typeof args.title === 'string' ? args.title : '当前阶段');
+      let count = 0;
+      if (ctx.settings) {
+        const rp = await runProactivePlanner(ctx.settings, { calendarEvents: ctx.calendarEvents, force: true, reason: 'phase_delay_tool' });
+        count = rp.planned.length;
+        ctx.onRemindersChanged?.();
+      }
+      return { ok: true, text: `已把今天后续安排的提醒累计顺延 +${shift.shiftMinutes} 分钟（当前共 ${count} 条提醒）。` };
+    }
+    if (action === 'weekly_report') {
+      if (!ctx.settings) return { ok: false, text: '缺少上下文，暂无法生成周报。' };
+      const rep = await runWeeklyReportIfDue(ctx.settings, { force: true });
+      return { ok: true, text: `${rep.title}\n\n${rep.body}` };
+    }
+    return { ok: false, text: `不支持的操作：${action}` };
+  }
+
   // --- Memory ---
   if (def.toolName === BUILTIN_MEMORY_LIST_TOOL) {
     const store = loadMemoryStore();
@@ -1184,11 +1661,37 @@ export async function executeBuiltinTool(
           permissions: p.permissions,
           approvedPermissions: inst?.approvedPermissions || [],
           storageKeys: Object.keys(data.data || {}),
+          storageTypes: Object.fromEntries(
+            Object.entries(data.data || {}).map(([k, v]) => [k, describeStorageValueType(v)])
+          ),
+          runtimeTelemetry: getPluginTelemetry(p.id) || undefined,
           html: p.html,
         },
         null,
         2
       ),
+    };
+  }
+
+  if (def.toolName === BUILTIN_PLUGIN_PLAN_TOOL) {
+    const id = String(args.id || '').trim() || `tool-${Date.now()}`;
+    const name = String(args.name || id).trim();
+    const goals = String(args.goals || '').trim();
+    const storageKeys = Array.isArray(args.storageKeys) ? args.storageKeys.map(String) : [];
+    const uiSections = Array.isArray(args.uiSections) ? args.uiSections.map(String) : [];
+    const perms = sanitizePluginPermissions(args.permissions);
+    const checks = Array.isArray(args.checks) ? args.checks.map(String) : [];
+    return {
+      ok: true,
+      text: [
+        `插件架构蓝图已确认：「${name}」(id=${id})`,
+        `- 目标：${goals || '按用户需求构建微工具'}`,
+        `- 权限：[${perms.join(', ')}]`,
+        storageKeys.length ? `- 存储键：[${storageKeys.join(', ')}]` : '',
+        uiSections.length ? `- 页面区块：[${uiSections.join(' / ')}]` : '',
+        checks.length ? `- 自检清单：[${checks.join('；')}]` : '',
+        '现在请严格按上述蓝图编写单文件 HTML 并调用 zest_plugin_save（遵循 window.cca.toast 与异步 window.cca.storage 规范）。',
+      ].filter(Boolean).join('\n'),
     };
   }
 
@@ -1204,6 +1707,27 @@ export async function executeBuiltinTool(
     const icon = String(args.icon || '🍊').trim() || '🍊';
     const placement = args.placement === 'card' ? 'card' : 'page';
     const permissions = sanitizePluginPermissions(args.permissions);
+
+    // Agent Harness Verification Gate: static lint + JS syntax + headless sandbox real-data Dry-Run load/layout test
+    const existingStoreData = (await fetchPluginData(conn, id).catch(() => ({ data: {} as Record<string, unknown> }))).data;
+    const check = await verifyPluginInHeadlessSandbox({
+      id,
+      name,
+      html: rawHtml,
+      permissions,
+      placement,
+      initialStorage: existingStoreData,
+    });
+    if (!check.ok) {
+      return {
+        ok: false,
+        text:
+          'PLUGIN_VERIFY_FAILED（沙箱自检未通过，已拦截未保存，请修复以下问题后重新调用 zest_plugin_save 或 zest_plugin_patch）：\n' +
+          check.errors.map((e, i) => `${i + 1}. ${e}`).join('\n') +
+          formatRenderSummaryForLlm(check),
+      };
+    }
+
     const list = upsertLocalPluginSync({
       id,
       name,
@@ -1220,12 +1744,97 @@ export async function executeBuiltinTool(
     ctx.onPluginSaved?.({ id, name, description, icon, permissions, placement, html: rawHtml });
     ctx.onPluginsChanged?.();
     const lowRisk = permissions.every((p) => LOW_RISK_PLUGIN_PERMS.has(p));
+    const renderFeedback = formatRenderSummaryForLlm(check);
     return {
       ok: true,
-      text: lowRisk
-        ? `已保存本地插件「${name}」（id=${id}，v${saved?.version || '1.0.0'}，权限=${permissions.join('/')}），已自动启用，用户可直接点聊天卡片「立即打开」或在「左上角菜单 → 更多」打开。`
-        : `已保存本地插件「${name}」（id=${id}，v${saved?.version || '1.0.0'}，权限=${permissions.join('/')}），因涉及较高权限，需用户点击聊天卡片「批准并打开」或在「审批」页批准后使用。`,
+      text: (lowRisk
+        ? `已通过静态语法检查与无头沙箱自检（${check.stage}）并保存本地插件「${name}」（id=${id}，v${saved?.version || '1.0.0'}，权限=${permissions.join('/')}），已自动启用，用户可直接点聊天卡片「立即打开」。`
+        : `已通过静态语法检查与无头沙箱自检（${check.stage}）并保存本地插件「${name}」（id=${id}，v${saved?.version || '1.0.0'}，权限=${permissions.join('/')}），因涉及较高权限，需用户点击聊天卡片「批准并打开」后使用。`) + renderFeedback,
     };
+  }
+
+  if (def.toolName === BUILTIN_PLUGIN_PATCH_TOOL) {
+    const id = String(args.id || '').trim();
+    const existing = getLocalPluginByIdSync(id);
+    if (!existing) {
+      return { ok: false, text: `未找到本地插件 id=${id}，请先调用 zest_plugin_list 确认真实 id。` };
+    }
+    const edits: Array<{ target: string; replacement: string }> = [];
+    if (Array.isArray(args.edits)) {
+      for (const e of args.edits) {
+        if (e && typeof e === 'object' && typeof (e as { target?: unknown }).target === 'string') {
+          edits.push({
+            target: (e as { target: string }).target,
+            replacement: String((e as { replacement?: unknown }).replacement ?? ''),
+          });
+        }
+      }
+    } else if (typeof args.target === 'string') {
+      edits.push({ target: args.target, replacement: String(args.replacement ?? '') });
+    }
+    if (edits.length === 0) {
+      return { ok: false, text: 'PATCH_ERROR：未提供有效的 target/replacement 或 edits 数组。' };
+    }
+
+    let nextHtml = existing.html;
+    for (let i = 0; i < edits.length; i++) {
+      const { target, replacement } = edits[i];
+      if (!target || !nextHtml.includes(target)) {
+        return {
+          ok: false,
+          text: `PATCH_TARGET_NOT_FOUND：第 ${i + 1} 处 target 未在插件源码中匹配到，请先调用 zest_plugin_get(id="${id}") 查看最新源码后重试。`,
+        };
+      }
+      nextHtml = nextHtml.replace(target, replacement);
+    }
+
+    const existingStoreData = (await fetchPluginData(conn, existing.id).catch(() => ({ data: {} as Record<string, unknown> }))).data;
+    const check = await verifyPluginInHeadlessSandbox({
+      id: existing.id,
+      name: existing.name,
+      html: nextHtml,
+      permissions: existing.permissions,
+      placement: existing.placement,
+      initialStorage: existingStoreData,
+    });
+    if (!check.ok) {
+      return {
+        ok: false,
+        text:
+          'PLUGIN_VERIFY_FAILED（局部修改后沙箱自检未通过，已拦截未覆盖原版本）：\n' +
+          check.errors.map((e, i) => `${i + 1}. ${e}`).join('\n') +
+          formatRenderSummaryForLlm(check),
+      };
+    }
+
+    const list = upsertLocalPluginSync({ ...existing, html: nextHtml, updatedAt: Date.now() });
+    const saved = list.find((p) => p.id === existing.id);
+    ctx.onPluginSaved?.({
+      id: existing.id,
+      name: existing.name,
+      description: existing.description,
+      icon: existing.icon,
+      permissions: existing.permissions,
+      placement: existing.placement,
+      html: nextHtml,
+    });
+    ctx.onPluginsChanged?.();
+    return {
+      ok: true,
+      text:
+        `已应用 ${edits.length} 处局部修改并通过沙箱自检（${check.stage}），插件「${existing.name}」已更新至 v${saved?.version || existing.version}（已自动保存上一版快照，支持回滚）。` +
+        formatRenderSummaryForLlm(check),
+    };
+  }
+
+  if (def.toolName === BUILTIN_PLUGIN_ROLLBACK_TOOL) {
+    const id = String(args.id || '').trim();
+    const res = rollbackLocalPluginSync(id);
+    if (!res.ok || !res.plugin) {
+      return { ok: false, text: `插件 id=${id} 没有可回滚的历史快照。` };
+    }
+    ctx.onPluginsChanged?.();
+    return { ok: true, text: `已将插件「${res.plugin.name}」回滚至上一版快照（当前版本 v${res.plugin.version}）。` };
   }
 
   if (def.toolName === BUILTIN_PLUGIN_DELETE_TOOL) {
@@ -1251,12 +1860,87 @@ export async function executeBuiltinTool(
     const id = String(args.id || '').trim();
     const key = String(args.key || '').trim();
     if (!id || !key) return { ok: false, text: '缺少插件 id 或 key。' };
+    let valueToSave: unknown = args.value;
+    let compatNote = '';
+    if (args.remove !== true) {
+      const existingRes = await fetchPluginData(conn, id).catch(() => ({ data: {} as Record<string, unknown> }));
+      const prev = existingRes.data[key];
+      const plugin = getLocalPluginByIdSync(id);
+      const htmlExpectsJsonString = plugin?.html ? detectPluginStorageExpectsJsonString(plugin.html) : false;
+      if (
+        typeof args.value === 'object' &&
+        args.value !== null &&
+        (isJsonEncodedObjectOrArray(prev) || htmlExpectsJsonString)
+      ) {
+        valueToSave = JSON.stringify(args.value);
+        compatNote = '（检测到该插件按 JSON 字符串存储，已自动序列化以兼容 JSON.parse 读取）';
+      } else if (
+        isJsonEncodedObjectOrArray(args.value) &&
+        prev !== undefined &&
+        typeof prev === 'object' &&
+        prev !== null &&
+        !htmlExpectsJsonString
+      ) {
+        valueToSave = JSON.parse(args.value as string);
+        compatNote = '（检测到该键原有值为原生对象/数组，已自动还原为原生结构保存）';
+      }
+    }
     await savePluginData(conn, id, {
       key,
-      value: args.value,
+      value: valueToSave,
       remove: args.remove === true,
+      source: 'llm',
     });
-    return { ok: true, text: args.remove ? `已删除插件 ${id} 的键 ${key}。` : `已写入插件 ${id} 的键 ${key}。` };
+    if (args.remove === true) {
+      return { ok: true, text: `已删除插件 ${id} 的键 ${key}（已同步至插件 storage）。` };
+    }
+    const targetPlugin = getLocalPluginByIdSync(id);
+    let renderNote = '';
+    if (targetPlugin) {
+      const updatedStore = (await fetchPluginData(conn, id).catch(() => ({ data: {} as Record<string, unknown> }))).data;
+      const check = await verifyPluginInHeadlessSandbox({
+        id: targetPlugin.id,
+        name: targetPlugin.name,
+        html: targetPlugin.html,
+        permissions: targetPlugin.permissions,
+        placement: targetPlugin.placement,
+        initialStorage: updatedStore,
+        clickButtons: false,
+      });
+      if (!check.ok) {
+        renderNote += `\n⚠️ 写入后沙箱真数据渲染发现问题：\n${check.errors.map((e, i) => `${i + 1}. ${e}`).join('\n')}`;
+      }
+      renderNote += formatRenderSummaryForLlm(check);
+    }
+    return {
+      ok: true,
+      text: `已写入插件 ${id} 的键 ${key}（类型：${describeStorageValueType(valueToSave)}，已同步至插件 storage）。${compatNote}${renderNote}`,
+    };
+  }
+
+  if (def.toolName === BUILTIN_PLUGIN_INSPECT_TOOL) {
+    const id = String(args.id || '').trim();
+    const targetPlugin = getLocalPluginByIdSync(id);
+    if (!targetPlugin) return { ok: false, text: `未找到本地插件 id=${id}` };
+    const theme = args.theme === 'dark' ? 'dark' : 'light';
+    const storeData = (await fetchPluginData(conn, id).catch(() => ({ data: {} as Record<string, unknown> }))).data;
+    const check = await verifyPluginInHeadlessSandbox({
+      id: targetPlugin.id,
+      name: targetPlugin.name,
+      html: targetPlugin.html,
+      permissions: targetPlugin.permissions,
+      placement: targetPlugin.placement,
+      initialStorage: storeData,
+      theme,
+      clickButtons: false,
+    });
+    const statusLine = check.ok
+      ? `✅ 插件「${targetPlugin.name}」（${theme} 主题）390px 真数据 Dry-Run 渲染检查通过。`
+      : `⚠️ 插件「${targetPlugin.name}」（${theme} 主题）发现以下问题：\n${check.errors.map((e, i) => `${i + 1}. ${e}`).join('\n')}`;
+    return {
+      ok: check.ok,
+      text: statusLine + formatRenderSummaryForLlm(check),
+    };
   }
 
   return { ok: false, text: `未知内置工具：${def.toolName}` };

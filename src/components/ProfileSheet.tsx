@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowLeft,
   Bell,
   Brain,
   ChevronRight,
+  Copy,
   Cpu,
   Download,
   Link2,
@@ -12,9 +14,17 @@ import {
   Save,
   Server,
   Smartphone,
+  Trash2,
   X,
 } from 'lucide-react';
 import { isIosSafari, isNativeAndroid } from '../bridge/ccaBridge';
+import {
+  clearAgentTraces,
+  formatTraceForCopy,
+  loadAgentTraces,
+  type AgentTraceRecord,
+} from '../agent/traceStore';
+import { copyToClipboard } from './MarkdownContent';
 import type {
   BriefingConfig,
   CalendarEventItem,
@@ -52,7 +62,7 @@ import { BottomSheet } from './BottomSheet';
 import { CompanionOrb, ORB_SKINS } from './CompanionOrb';
 import { SegmentedControl } from './SegmentedControl';
 
-type ProfileView = 'root' | 'memory' | 'proactive' | 'connectors' | 'gateway' | 'phoneAgent';
+type ProfileView = 'root' | 'memory' | 'proactive' | 'connectors' | 'gateway' | 'phoneAgent' | 'traces';
 
 interface ProfileSheetProps {
   open: boolean;
@@ -138,6 +148,14 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
     ok: boolean;
     msg: string;
   } | null>(null);
+  const [traces, setTraces] = useState<AgentTraceRecord[]>([]);
+  const [expandedTraceId, setExpandedTraceId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open && (view === 'traces' || view === 'root')) {
+      setTraces(loadAgentTraces());
+    }
+  }, [open, view]);
   const importInputRef = useRef<HTMLInputElement>(null);
 
   // Phone-agent advanced model state
@@ -202,6 +220,7 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
     connectors: '连接器',
     gateway: '更新源设置',
     phoneAgent: '代操作高级模型',
+    traces: 'Agent 运行日志',
   };
 
   const phoneAgentSummary = (() => {
@@ -330,6 +349,20 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
               <button
                 type="button"
                 className="w-full px-4 py-3.5 bg-transparent border-0 flex items-center justify-between text-left cca-card-press"
+                onClick={() => navigateView('traces')}
+              >
+                <span className="flex items-center gap-3 font-medium text-[var(--text)]">
+                  <Activity size={18} className="text-[var(--accent)]" />
+                  Agent 运行日志
+                </span>
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <span className="t-meta tabular">{traces.length} 条</span>
+                  <ChevronRight size={16} className="text-[var(--text-faint)] shrink-0" />
+                </span>
+              </button>
+              <button
+                type="button"
+                className="w-full px-4 py-3.5 bg-transparent border-0 flex items-center justify-between text-left cca-card-press"
                 onClick={() => navigateView('gateway')}
               >
                 <span className="flex items-center gap-3 font-medium text-[var(--text)]">
@@ -369,7 +402,7 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
                   <span className={`t-meta tabular ${props.hasUpdate ? 'text-[var(--amber)] font-medium' : ''}`}>
                     {props.hasUpdate && props.remoteUpdate?.versionName
                       ? `v${props.remoteUpdate.versionName}`
-                      : `v${props.appInfo?.versionName || '1.1.1'}`}
+                      : `v${props.appInfo?.versionName || '1.2.2'}`}
                   </span>
                   {props.hasUpdate && (
                     <span className="w-2 h-2 rounded-full bg-[var(--amber)]" />
@@ -1145,6 +1178,136 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = (props) => {
               保存设置
             </button>
           </form>
+        )}
+
+        {/* AGENT TRACES */}
+        {view === 'traces' && (
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  className="cca-btn-ghost py-1.5 px-2.5 text-[12px] flex items-center gap-1"
+                  onClick={() => setTraces(loadAgentTraces())}
+                >
+                  <RefreshCw size={12} /> 刷新
+                </button>
+                {traces.length > 0 && (
+                  <button
+                    type="button"
+                    className="cca-btn-ghost py-1.5 px-2.5 text-[12px] flex items-center gap-1"
+                    onClick={async () => {
+                      const ok = await copyToClipboard(formatTraceForCopy(traces[0]));
+                      onToast(ok ? '已复制最新运行日志' : '复制失败');
+                    }}
+                  >
+                    <Copy size={12} /> 复制最新
+                  </button>
+                )}
+              </div>
+              {traces.length > 0 && (
+                <button
+                  type="button"
+                  className="cca-btn-ghost py-1.5 px-2.5 text-[12px] text-[var(--danger)] flex items-center gap-1"
+                  onClick={() => {
+                    clearAgentTraces();
+                    setTraces([]);
+                    setExpandedTraceId(null);
+                    onToast('已清空运行日志');
+                  }}
+                >
+                  <Trash2 size={12} /> 清空
+                </button>
+              )}
+            </div>
+
+            {traces.length === 0 ? (
+              <div className="cca-card p-6 text-center t-meta">
+                暂无 Agent 运行日志。发起一次对话或生成微插件后，这里会记录模式路由、工具调用、沙箱自检与自动修复过程。
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {traces.map((tr) => {
+                  const isOpen = expandedTraceId === tr.id;
+                  const modeLabel =
+                    tr.mode === 'plugin_builder'
+                      ? '微插件工程'
+                      : tr.mode === 'data_ops'
+                        ? '本地数据'
+                        : '对话';
+                  return (
+                    <div key={tr.id} className="cca-card overflow-hidden">
+                      <button
+                        type="button"
+                        className="w-full px-3.5 py-2.5 bg-transparent border-0 text-left flex flex-col gap-1 cca-card-press"
+                        onClick={() => setExpandedTraceId(isOpen ? null : tr.id)}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full text-[10.5px] font-medium shrink-0 ${
+                                tr.mode === 'plugin_builder'
+                                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                  : 'bg-[var(--surface-elevated)] text-[var(--text-muted)]'
+                              }`}
+                            >
+                              {modeLabel}
+                            </span>
+                            <span className="text-[12.5px] font-medium text-[var(--text)] truncate">
+                              {tr.userPromptPreview || '(无文字)'}
+                            </span>
+                          </div>
+                          <span
+                            className={`text-[11px] font-medium shrink-0 ${
+                              tr.ok ? 'text-[var(--ok)]' : 'text-[var(--danger)]'
+                            }`}
+                          >
+                            {tr.ok ? '成功' : '失败'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[var(--text-faint)] tabular flex flex-wrap gap-x-2">
+                          <span>{tr.model}</span>
+                          {tr.reasoningEffort && <span>effort={tr.reasoningEffort}</span>}
+                          <span>{(tr.durationMs / 1000).toFixed(1)}s</span>
+                          <span>{tr.rounds} 轮</span>
+                          <span>{tr.routedToolsCount} 工具</span>
+                          {tr.autoRepairs > 0 && (
+                            <span className="text-[var(--amber)]">自修 {tr.autoRepairs}</span>
+                          )}
+                          {tr.compactedChars ? <span>折叠 {tr.compactedChars}字</span> : null}
+                        </div>
+                      </button>
+                      {isOpen && (
+                        <div className="px-3.5 pb-3 pt-1 border-t border-[var(--border)] flex flex-col gap-1.5 text-[11.5px]">
+                          {tr.events.map((ev, i) => (
+                            <div key={i} className="flex items-start gap-2 text-[var(--text-muted)]">
+                              <span className="tabular text-[var(--text-faint)] shrink-0">
+                                +{((ev.at - tr.startedAt) / 1000).toFixed(1)}s
+                              </span>
+                              <span className="min-w-0 break-words">
+                                <strong className="text-[var(--text)]/90 font-medium">{ev.label}</strong>
+                                {ev.detail ? ` — ${ev.detail}` : ''}
+                              </span>
+                            </div>
+                          ))}
+                          <button
+                            type="button"
+                            className="cca-btn-ghost self-start mt-1 py-1 px-2.5 text-[11px] flex items-center gap-1"
+                            onClick={async () => {
+                              const ok = await copyToClipboard(formatTraceForCopy(tr));
+                              onToast(ok ? '已复制该条日志' : '复制失败');
+                            }}
+                          >
+                            <Copy size={11} /> 复制这条 Trace
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )}
       </div>
     </BottomSheet>

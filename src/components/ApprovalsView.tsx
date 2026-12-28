@@ -17,6 +17,7 @@ const PERM_LABEL: Record<CCAPermission, string> = {
   'inbox.read': '读取短信',
   alarm: '闹钟计时',
   reminders: '日程提醒',
+  agenda: '今日安排',
   tasks: '后台任务',
   'plugins.bridge': '跨插件联动',
 };

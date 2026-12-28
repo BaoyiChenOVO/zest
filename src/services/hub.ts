@@ -52,6 +52,7 @@ import { checkForAppUpdate, type ParsedAppUpdate } from './updater';
 const KEYS = {
   plugins: 'xcc.local.plugins',
   pluginData: 'xcc.local.pluginData',
+  pluginSnapshots: 'xcc.local.pluginSnapshots',
   reminders: 'xcc.local.reminders',
   plans: 'xcc.local.plans',
   shipments: 'xcc.local.shipments',
@@ -119,6 +120,7 @@ export const VALID_CCA_PERMISSIONS: ReadonlySet<CCAPermission> = new Set<CCAPerm
   'inbox.read',
   'alarm',
   'reminders',
+  'agenda',
   'tasks',
   'plugins.bridge',
 ]);
@@ -176,9 +178,79 @@ export async function fetchPlugins(_settings: HubConn): Promise<{ plugins: Remot
   return { plugins: listLocalPluginsSync(), errors: [] };
 }
 
+export interface PluginSnapshot {
+  version: string;
+  updatedAt: number;
+  name: string;
+  description: string;
+  html: string;
+  permissions: CCAPermission[];
+  placement: 'card' | 'page';
+  icon?: string;
+}
+
+export function listPluginSnapshotsSync(id: string): PluginSnapshot[] {
+  const clean = String(id || '').trim();
+  if (!clean) return [];
+  const all = readStore<Record<string, PluginSnapshot[]>>(KEYS.pluginSnapshots, {});
+  const list = all[clean];
+  return Array.isArray(list) ? list : [];
+}
+
+function pushPluginSnapshotSync(plugin: RemotePlugin): void {
+  const all = readStore<Record<string, PluginSnapshot[]>>(KEYS.pluginSnapshots, {});
+  const prev = Array.isArray(all[plugin.id]) ? all[plugin.id] : [];
+  const snap: PluginSnapshot = {
+    version: plugin.version,
+    updatedAt: plugin.updatedAt || Date.now(),
+    name: plugin.name,
+    description: plugin.description,
+    html: plugin.html,
+    permissions: sanitizePluginPermissions(plugin.permissions),
+    placement: plugin.placement,
+    icon: plugin.icon,
+  };
+  all[plugin.id] = [snap, ...prev].slice(0, 5);
+  writeStore(KEYS.pluginSnapshots, all);
+}
+
+export function rollbackLocalPluginSync(id: string): { ok: boolean; plugin?: RemotePlugin } {
+  const clean = String(id || '').trim();
+  if (!clean) return { ok: false };
+  const allSnaps = readStore<Record<string, PluginSnapshot[]>>(KEYS.pluginSnapshots, {});
+  const stack = Array.isArray(allSnaps[clean]) ? [...allSnaps[clean]] : [];
+  if (stack.length === 0) return { ok: false };
+  const snap = stack.shift()!;
+  allSnaps[clean] = stack;
+  writeStore(KEYS.pluginSnapshots, allSnaps);
+
+  const list = readStore<RemotePlugin[]>(KEYS.plugins, []);
+  const existing = list.find((p) => p.id === clean);
+  const restored: RemotePlugin = {
+    id: clean,
+    name: snap.name,
+    description: snap.description,
+    version: existing ? bumpPatchVersion(existing.version) : snap.version,
+    placement: snap.placement,
+    permissions: sanitizePluginPermissions(snap.permissions),
+    icon: snap.icon || existing?.icon || '🍊',
+    author: existing?.author || 'Zest',
+    updatedAt: Date.now(),
+    html: snap.html,
+  };
+  writeStore(KEYS.plugins, [restored, ...list.filter((p) => p.id !== clean)]);
+  clearDismissedPluginLocal(clean);
+  notifyLocalPluginsChanged({ id: clean, action: 'save' });
+  dispatchBusEvent('plugins.changed', { id: clean, action: 'rollback', version: restored.version }, 'host');
+  return { ok: true, plugin: restored };
+}
+
 export function upsertLocalPluginSync(plugin: RemotePlugin): RemotePlugin[] {
   const list = readStore<RemotePlugin[]>(KEYS.plugins, []);
   const existing = list.find((p) => p.id === plugin.id);
+  if (existing && existing.html && existing.html !== plugin.html) {
+    pushPluginSnapshotSync(existing);
+  }
   const nextVersion =
     existing && (!plugin.version || plugin.version === existing.version)
       ? bumpPatchVersion(existing.version)
@@ -206,9 +278,88 @@ export async function deleteRemotePlugin(_settings: HubConn, id: string): Promis
   return { ok: true };
 }
 
-export async function fetchPluginData(_settings: HubConn, id: string): Promise<{ ok: boolean; data: Record<string, unknown>; updatedAt: number }> {
+function pluginStorePrefix(id: string): string {
+  return `cca.pluginstore.${id}.`;
+}
+
+function readPrefixPluginStore(id: string): Record<string, unknown> {
+  if (typeof localStorage === 'undefined') return {};
+  const prefix = pluginStorePrefix(id);
+  const out: Record<string, unknown> = {};
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (!k || !k.startsWith(prefix)) continue;
+    const raw = localStorage.getItem(k);
+    if (raw === null) continue;
+    const shortKey = k.slice(prefix.length);
+    try {
+      out[shortKey] = JSON.parse(raw);
+    } catch {
+      out[shortKey] = raw;
+    }
+  }
+  return out;
+}
+
+function writePrefixPluginStore(id: string, data: Record<string, unknown>): void {
+  if (typeof localStorage === 'undefined') return;
+  const prefix = pluginStorePrefix(id);
+  const existingKeys: string[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k && k.startsWith(prefix)) existingKeys.push(k);
+  }
+  for (const k of existingKeys) {
+    if (!(k.slice(prefix.length) in data)) {
+      localStorage.removeItem(k);
+    }
+  }
+  for (const [key, val] of Object.entries(data)) {
+    try {
+      localStorage.setItem(`${prefix}${key}`, JSON.stringify(val ?? null));
+    } catch {
+      // Ignore quota overflow
+    }
+  }
+}
+
+export function readLocalPluginDataSync(id: string): Record<string, unknown> {
   const all = readStore<Record<string, Record<string, unknown>>>(KEYS.pluginData, {});
-  return { ok: true, data: all[id] || {}, updatedAt: Date.now() };
+  const hubBucket = all[id] && typeof all[id] === 'object' && !Array.isArray(all[id]) ? all[id] : {};
+  const prefixBucket = readPrefixPluginStore(id);
+  const merged: Record<string, unknown> = { ...prefixBucket, ...hubBucket };
+  const mergedKeys = Object.keys(merged);
+  const hubKeys = Object.keys(hubBucket);
+  const prefixKeys = Object.keys(prefixBucket);
+  const needsSync =
+    hubKeys.length !== mergedKeys.length ||
+    prefixKeys.length !== mergedKeys.length ||
+    mergedKeys.some((k) => {
+      try {
+        return (
+          JSON.stringify(hubBucket[k]) !== JSON.stringify(merged[k]) ||
+          JSON.stringify(prefixBucket[k]) !== JSON.stringify(merged[k])
+        );
+      } catch {
+        return true;
+      }
+    });
+  if (needsSync && mergedKeys.length > 0) {
+    writeLocalPluginDataSync(id, merged);
+  }
+  return merged;
+}
+
+export function writeLocalPluginDataSync(id: string, data: Record<string, unknown>): void {
+  const all = readStore<Record<string, Record<string, unknown>>>(KEYS.pluginData, {});
+  all[id] = data;
+  writeStore(KEYS.pluginData, all);
+  writePrefixPluginStore(id, data);
+}
+
+export async function fetchPluginData(_settings: HubConn, id: string): Promise<{ ok: boolean; data: Record<string, unknown>; updatedAt: number }> {
+  const data = readLocalPluginDataSync(id);
+  return { ok: true, data, updatedAt: Date.now() };
 }
 
 export interface SavePluginDataPayload {
@@ -219,13 +370,15 @@ export interface SavePluginDataPayload {
   appendItem?: unknown;
   dedupeKey?: string;
   maxItems?: number;
+  source?: 'llm' | 'plugin' | 'host';
+  sourcePluginId?: string;
 }
 
 export async function savePluginData(_settings: HubConn, id: string, payload: SavePluginDataPayload): Promise<{ ok: boolean; updatedAt: number }> {
-  const all = readStore<Record<string, Record<string, unknown>>>(KEYS.pluginData, {});
-  const cur = { ...(all[id] || {}) };
+  const cur = { ...readLocalPluginDataSync(id) };
+  let nextData: Record<string, unknown> = cur;
   if (payload.data && typeof payload.data === 'object') {
-    all[id] = payload.data;
+    nextData = { ...payload.data };
   } else if (payload.key) {
     if (payload.remove) {
       delete cur[payload.key];
@@ -244,9 +397,19 @@ export async function savePluginData(_settings: HubConn, id: string, payload: Sa
     } else {
       cur[payload.key] = payload.value;
     }
-    all[id] = cur;
+    nextData = cur;
   }
-  writeStore(KEYS.pluginData, all);
+  writeLocalPluginDataSync(id, nextData);
+  dispatchBusEvent(
+    'plugin.data.changed',
+    {
+      pluginId: id,
+      key: payload.key || '*',
+      removed: payload.remove === true,
+      ...(payload.sourcePluginId ? { sourcePluginId: payload.sourcePluginId } : {}),
+    },
+    payload.source || 'host'
+  );
   return { ok: true, updatedAt: Date.now() };
 }
 
@@ -460,6 +623,58 @@ export async function deleteReminder(_settings: HubConn, id: string): Promise<{ 
   syncRemindersNative(next);
   dispatchBusEvent('reminders.changed', { action: 'delete', id: targetId }, 'host');
   return { ok: next.length !== list.length };
+}
+
+export function isAutoManagedReminderId(id: string): boolean {
+  return id.startsWith('auto-') || id.startsWith('phase-');
+}
+
+/**
+ * 用主动提醒引擎生成的提醒（id 以 auto- 或 phase- 开头）整体替换旧的自动提醒；
+ * 用户手动/聊天创建的提醒不受影响。已被标记完成的同 id 自动提醒保持完成状态。
+ */
+export function replaceAutoReminders(
+  nextAuto: Array<Omit<ProactiveReminder, 'status' | 'createdAt' | 'updatedAt'>>
+): { ok: boolean; written: number; removed: number } {
+  const list = readStore<ProactiveReminder[]>(KEYS.reminders, []);
+  const now = Date.now();
+  const prevAuto = new Map(list.filter((r) => isAutoManagedReminderId(r.id)).map((r) => [r.id, r]));
+  const manual = list.filter((r) => !isAutoManagedReminderId(r.id));
+  const written: ProactiveReminder[] = [];
+  for (const it of nextAuto) {
+    const prev = prevAuto.get(it.id);
+    if (prev?.status === 'done') {
+      written.push(prev);
+      continue;
+    }
+    written.push({
+      ...it,
+      status: 'active',
+      createdAt: prev?.createdAt || now,
+      updatedAt: now,
+    });
+  }
+  // 保留最近一天内已完成的自动提醒用于去重，其余旧的自动提醒移除
+  const keepDone = Array.from(prevAuto.values()).filter(
+    (r) => r.status === 'done' && !written.some((w) => w.id === r.id) && now - r.updatedAt < 24 * 3600_000
+  );
+  const next = [...manual, ...written, ...keepDone];
+  const changed =
+    prevAuto.size !== written.length + keepDone.length ||
+    written.some((w) => {
+      const p = prevAuto.get(w.id);
+      return !p || p.dueAt !== w.dueAt || p.title !== w.title || p.note !== w.note || p.status !== w.status;
+    });
+  if (!changed) return { ok: true, written: written.length, removed: 0 };
+  writeStore(KEYS.reminders, next);
+  // 原生层只会取消列表里出现的闹钟：把被移除的旧自动提醒以 done 状态带上一次，确保对应闹钟被取消
+  const nextIds = new Set(next.map((r) => r.id));
+  const dropped = Array.from(prevAuto.values())
+    .filter((r) => !nextIds.has(r.id))
+    .map((r) => ({ ...r, status: 'done' as const }));
+  syncRemindersNative([...next, ...dropped]);
+  dispatchBusEvent('reminders.changed', { action: 'auto-replan', count: written.length }, 'host');
+  return { ok: true, written: written.length, removed: Math.max(0, prevAuto.size - written.length) };
 }
 
 // ---------- Proactive Config (Native Android AlarmManager + Screen-off LLM) ----------
