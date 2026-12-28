@@ -32,6 +32,7 @@ import {
   RotateCcw,
   ShoppingBag,
   SlidersHorizontal,
+  Sparkles,
   Square,
   SquarePen,
   Target,
@@ -52,15 +53,12 @@ import type {
   InstalledPlugin,
   OrbSkinId,
   PhoneOrderPlatform,
+  ProactiveResolvedAction,
   ThemeMode,
 } from '../types/cca';
 import { ccaBridge, isNativeAndroid } from '../bridge/ccaBridge';
 import { describeCcaAction, executeCcaAction } from '../services/actions';
-import {
-  buildApprovalCardFromAction,
-  isCreationApprovalAction,
-  type ApprovalCardKind,
-} from '../services/approvalCards';
+import { isCreationApprovalAction } from '../services/approvalCards';
 import { buildFollowUpExcerpt, hasPrecedingUserMessage } from '../services/messageActions';
 import { stripIncompleteActionFence } from '../services/openclaw';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
@@ -239,6 +237,7 @@ interface ChatMessageStreamProps {
   onMarkActionExecuted: (messageId: string, actionKey: string) => void;
   onRejectAction?: (messageId: string, actionKey: string) => void;
   onActionExecutedSuccess?: (action: CcaAction) => void;
+  onProactiveAction?: (messageId: string, action: ProactiveResolvedAction) => void;
   onFollowUp?: (quote: ChatReplyQuote) => void;
   onRecallMessage?: (messageId: string) => void;
   onRegenerateMessage?: (assistantMessageId: string) => void;
@@ -281,6 +280,7 @@ interface AssistantMessageBubbleProps {
   onRejectAction?: (messageId: string, actionKey: string) => void;
   executingKey: string | null;
   onAction: (msgId: string, idx: number, action: CcaAction, openUi?: boolean) => void;
+  onProactiveAction?: (messageId: string, action: ProactiveResolvedAction) => void;
   canRegenerate: boolean;
   isPressing: boolean;
   isMenuOpen: boolean;
@@ -327,11 +327,9 @@ const RideHailActionCard: React.FC<{
   action: Extract<CcaAction, { type: 'ride_hail' }>;
   meta: { title: string; detail: string; buttonLabel: string };
   done: boolean;
-  rejected: boolean;
   disabled: boolean;
   onLaunch: (chosen: PhoneOrderPlatform, mode: 'agent' | 'deeplink') => void;
-  onReject?: () => void;
-}> = ({ action, meta, done, rejected, disabled, onLaunch, onReject }) => {
+}> = ({ action, meta, done, disabled, onLaunch }) => {
   const [chosen, setChosen] = useState<PhoneOrderPlatform>(() => {
     if (action.platform && VALID_RIDE_PLATFORM_IDS.has(action.platform)) {
       return action.platform;
@@ -355,135 +353,56 @@ const RideHailActionCard: React.FC<{
     }
   };
 
-  const isPending = !done && !rejected;
-  const statusBadge = done
-    ? { label: '已同意执行', bg: 'var(--ok-soft)', color: 'var(--ok)' }
-    : rejected
-      ? { label: '已拒绝', bg: 'var(--surface-elevated)', color: 'var(--text-muted)' }
-      : { label: '待确认', bg: 'var(--amber-soft)', color: 'var(--amber)' };
-
   return (
-    <div
-      className="cca-card px-4 py-3.5 flex flex-col gap-2.5"
-      style={{ borderColor: isPending ? 'rgba(217, 119, 6, 0.28)' : 'var(--border)' }}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className="w-7 h-7 rounded-xl flex items-center justify-center shrink-0"
-            style={{
-              background: rejected && !done ? 'var(--surface-elevated)' : 'var(--accent-soft)',
-              color: rejected && !done ? 'var(--text-muted)' : 'var(--accent)',
-            }}
-          >
-            <Car size={15} />
-          </span>
-          <span className="text-[13px] font-semibold text-[var(--text)] truncate">打车出行</span>
-        </div>
-        <span
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0"
-          style={{ background: statusBadge.bg, color: statusBadge.color }}
-        >
-          {done ? <Check size={11} /> : null}
-          <span>{statusBadge.label}</span>
-        </span>
-      </div>
-
-      <div className="rounded-xl bg-[var(--surface-elevated)] px-3 py-2.5 flex flex-col gap-2">
+    <div className="cca-card px-4 py-3 flex flex-col gap-2.5">
+      <div className="flex items-center justify-between gap-2.5">
         <div className="min-w-0">
-          <div
-            className="text-[14px] font-semibold truncate"
-            style={{ color: rejected && !done ? 'var(--text-muted)' : 'var(--text)' }}
-          >
-            {action.destination || meta.title}
+          <div className="flex items-center gap-1.5 font-semibold text-[var(--text)]">
+            <Car size={15} className="text-[var(--accent)] shrink-0" />
+            <span className="truncate">{meta.title}</span>
           </div>
-          <div className="text-[12px] text-[var(--text-muted)] truncate mt-0.5">
-            {meta.detail}
-          </div>
+          <div className="t-meta truncate mt-0.5">{meta.detail}</div>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {RIDE_HAIL_PLATFORMS.map((p) => {
-            const active = chosen === p.id;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                className="px-2.5 py-1 rounded-full text-[11.5px] font-medium border transition-colors"
-                style={{
-                  background: active ? 'var(--ink-primary)' : 'var(--surface)',
-                  color: active ? '#fff' : 'var(--text-muted)',
-                  borderColor: active ? 'var(--ink-primary)' : 'var(--border)',
-                }}
-                onClick={() => handleSelect(p.id)}
-              >
-                {p.label}
-              </button>
-            );
-          })}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={disabled}
+            className="cca-btn-ghost text-[12px]"
+            onClick={() => onLaunch(chosen, 'deeplink')}
+          >
+            直接打开
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            className={done ? 'cca-btn-ghost text-[var(--ok)]' : 'cca-btn-primary'}
+            onClick={() => onLaunch(chosen, 'agent')}
+          >
+            {done ? <Check size={14} /> : null}
+            {done ? '再次叫车' : 'AI 代叫车'}
+          </button>
         </div>
       </div>
-
-      {isPending ? (
-        <div className="flex items-center gap-2 pt-0.5">
-          {onReject && (
+      <div className="flex flex-wrap items-center gap-1.5">
+        {RIDE_HAIL_PLATFORMS.map((p) => {
+          const active = chosen === p.id;
+          return (
             <button
+              key={p.id}
               type="button"
-              disabled={disabled}
-              className="cca-btn-ghost py-1.5 px-3 text-[12.5px] text-[var(--danger)]"
-              onClick={onReject}
+              className="px-2.5 py-1 rounded-full text-[11.5px] font-medium border transition-colors"
+              style={{
+                background: active ? 'var(--ink-primary)' : 'var(--surface-elevated)',
+                color: active ? '#fff' : 'var(--text-muted)',
+                borderColor: active ? 'var(--ink-primary)' : 'var(--border)',
+              }}
+              onClick={() => handleSelect(p.id)}
             >
-              拒绝
+              {p.label}
             </button>
-          )}
-          <button
-            type="button"
-            disabled={disabled}
-            className="cca-btn-ghost py-1.5 px-3 text-[12px]"
-            onClick={() => onLaunch(chosen, 'deeplink')}
-          >
-            直接打开
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            className="cca-btn-primary flex-1 py-1.5 text-[12.5px]"
-            onClick={() => onLaunch(chosen, 'agent')}
-          >
-            <Check size={13.5} />
-            <span>同意叫车</span>
-          </button>
-        </div>
-      ) : done ? (
-        <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            disabled={disabled}
-            className="cca-btn-ghost py-1 px-3 text-[12px]"
-            onClick={() => onLaunch(chosen, 'deeplink')}
-          >
-            直接打开
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            className="cca-btn-ghost py-1 px-3 text-[12px] text-[var(--ok)]"
-            onClick={() => onLaunch(chosen, 'agent')}
-          >
-            再次叫车
-          </button>
-        </div>
-      ) : (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            disabled={disabled}
-            className="cca-btn-ghost py-1 px-3 text-[12px]"
-            onClick={() => onLaunch(chosen, 'agent')}
-          >
-            改为执行
-          </button>
-        </div>
-      )}
+          );
+        })}
+      </div>
     </div>
   );
 };
@@ -492,11 +411,9 @@ const PhoneTaskActionCard: React.FC<{
   action: Extract<CcaAction, { type: 'phone_task' }>;
   meta: { title: string; detail: string; buttonLabel: string };
   done: boolean;
-  rejected: boolean;
   disabled: boolean;
   onStart: (chosen: PhoneOrderPlatform) => void;
-  onReject?: () => void;
-}> = ({ action, meta, done, rejected, disabled, onStart, onReject }) => {
+}> = ({ action, meta, done, disabled, onStart }) => {
   const [chosen, setChosen] = useState<PhoneOrderPlatform>(() => {
     if (action.platform && VALID_TASK_PLATFORM_IDS.has(action.platform)) {
       return action.platform;
@@ -504,119 +421,46 @@ const PhoneTaskActionCard: React.FC<{
     return 'meituan';
   });
 
-  const isPending = !done && !rejected;
-  const statusBadge = done
-    ? { label: '已同意执行', bg: 'var(--ok-soft)', color: 'var(--ok)' }
-    : rejected
-      ? { label: '已拒绝', bg: 'var(--surface-elevated)', color: 'var(--text-muted)' }
-      : { label: '待确认', bg: 'var(--amber-soft)', color: 'var(--amber)' };
-
   return (
-    <div
-      className="cca-card px-4 py-3.5 flex flex-col gap-2.5"
-      style={{ borderColor: isPending ? 'rgba(217, 119, 6, 0.28)' : 'var(--border)' }}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className="w-7 h-7 rounded-xl flex items-center justify-center shrink-0"
-            style={{
-              background: rejected && !done ? 'var(--surface-elevated)' : 'var(--accent-soft)',
-              color: rejected && !done ? 'var(--text-muted)' : 'var(--accent)',
-            }}
-          >
-            <Zap size={15} />
-          </span>
-          <span className="text-[13px] font-semibold text-[var(--text)] truncate">AI 代操作</span>
-        </div>
-        <span
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0"
-          style={{ background: statusBadge.bg, color: statusBadge.color }}
-        >
-          {done ? <Check size={11} /> : null}
-          <span>{statusBadge.label}</span>
-        </span>
-      </div>
-
-      <div className="rounded-xl bg-[var(--surface-elevated)] px-3 py-2.5 flex flex-col gap-2">
+    <div className="cca-card px-4 py-3 flex flex-col gap-2.5">
+      <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <div
-            className="text-[13.5px] font-semibold leading-snug break-words"
-            style={{ color: rejected && !done ? 'var(--text-muted)' : 'var(--text)' }}
-          >
-            {action.goal || meta.title}
+          <div className="flex items-center gap-1.5 font-semibold text-[var(--text)]">
+            <Zap size={15} className="text-[var(--accent)] shrink-0" />
+            <span className="truncate">{meta.title}</span>
           </div>
-          <div className="text-[12px] text-[var(--text-muted)] truncate mt-0.5">
-            {meta.detail}
-          </div>
+          <div className="t-meta truncate mt-0.5">{meta.detail}</div>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {PHONE_TASK_PLATFORMS.map((p) => {
-            const active = chosen === p.id;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                className="px-2.5 py-1 rounded-full text-[11.5px] font-medium border transition-colors"
-                style={{
-                  background: active ? 'var(--ink-primary)' : 'var(--surface)',
-                  color: active ? '#fff' : 'var(--text-muted)',
-                  borderColor: active ? 'var(--ink-primary)' : 'var(--border)',
-                }}
-                onClick={() => setChosen(p.id)}
-              >
-                {p.label}
-              </button>
-            );
-          })}
-        </div>
+        <button
+          type="button"
+          disabled={disabled}
+          className={done ? 'cca-btn-ghost text-[var(--ok)] shrink-0' : 'cca-btn-primary shrink-0'}
+          onClick={() => onStart(chosen)}
+        >
+          {done ? <Check size={14} /> : null}
+          {done ? '再次执行' : meta.buttonLabel}
+        </button>
       </div>
-
-      {isPending ? (
-        <div className="flex gap-2 pt-0.5">
-          {onReject && (
+      <div className="flex flex-wrap items-center gap-1.5">
+        {PHONE_TASK_PLATFORMS.map((p) => {
+          const active = chosen === p.id;
+          return (
             <button
+              key={p.id}
               type="button"
-              disabled={disabled}
-              className="cca-btn-ghost flex-1 py-1.5 text-[12.5px] text-[var(--danger)]"
-              onClick={onReject}
+              className="px-2.5 py-1 rounded-full text-[11.5px] font-medium border transition-colors"
+              style={{
+                background: active ? 'var(--ink-primary)' : 'var(--surface-elevated)',
+                color: active ? '#fff' : 'var(--text-muted)',
+                borderColor: active ? 'var(--ink-primary)' : 'var(--border)',
+              }}
+              onClick={() => setChosen(p.id)}
             >
-              拒绝
+              {p.label}
             </button>
-          )}
-          <button
-            type="button"
-            disabled={disabled}
-            className="cca-btn-primary flex-[1.4] py-1.5 text-[12.5px]"
-            onClick={() => onStart(chosen)}
-          >
-            <Check size={13.5} />
-            <span>同意开始</span>
-          </button>
-        </div>
-      ) : done ? (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            disabled={disabled}
-            className="cca-btn-ghost py-1 px-3 text-[12px] text-[var(--ok)]"
-            onClick={() => onStart(chosen)}
-          >
-            再次执行
-          </button>
-        </div>
-      ) : (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            disabled={disabled}
-            className="cca-btn-ghost py-1 px-3 text-[12px]"
-            onClick={() => onStart(chosen)}
-          >
-            改为执行
-          </button>
-        </div>
-      )}
+          );
+        })}
+      </div>
     </div>
   );
 };
@@ -636,11 +480,9 @@ const PhoneOrderActionCard: React.FC<{
   action: Extract<CcaAction, { type: 'phone_order' }>;
   meta: { title: string; detail: string; buttonLabel: string };
   done: boolean;
-  rejected: boolean;
   disabled: boolean;
   onStart: (chosen: PhoneOrderPlatform) => void;
-  onReject?: () => void;
-}> = ({ action, meta, done, rejected, disabled, onStart, onReject }) => {
+}> = ({ action, meta, done, disabled, onStart }) => {
   const [chosen, setChosen] = useState<PhoneOrderPlatform>(() => {
     if (action.platform && VALID_PLATFORM_IDS.has(action.platform)) {
       return action.platform;
@@ -665,375 +507,133 @@ const PhoneOrderActionCard: React.FC<{
     }
   };
 
-  const isPending = !done && !rejected;
-  const statusBadge = done
-    ? { label: '已同意执行', bg: 'var(--ok-soft)', color: 'var(--ok)' }
-    : rejected
-      ? { label: '已拒绝', bg: 'var(--surface-elevated)', color: 'var(--text-muted)' }
-      : { label: '待确认', bg: 'var(--amber-soft)', color: 'var(--amber)' };
-
   return (
-    <div
-      className="cca-card px-4 py-3.5 flex flex-col gap-2.5"
-      style={{ borderColor: isPending ? 'rgba(217, 119, 6, 0.28)' : 'var(--border)' }}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className="w-7 h-7 rounded-xl flex items-center justify-center shrink-0"
-            style={{
-              background: rejected && !done ? 'var(--surface-elevated)' : 'var(--accent-soft)',
-              color: rejected && !done ? 'var(--text-muted)' : 'var(--accent)',
-            }}
-          >
-            <ShoppingBag size={15} />
-          </span>
-          <span className="text-[13px] font-semibold text-[var(--text)] truncate">AI 代点单</span>
-        </div>
-        <span
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0"
-          style={{ background: statusBadge.bg, color: statusBadge.color }}
-        >
-          {done ? <Check size={11} /> : null}
-          <span>{statusBadge.label}</span>
-        </span>
-      </div>
-
-      <div className="rounded-xl bg-[var(--surface-elevated)] px-3 py-2.5 flex flex-col gap-2">
+    <div className="cca-card px-4 py-3 flex flex-col gap-2.5">
+      <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <div
-            className="text-[13.5px] font-semibold truncate"
-            style={{ color: rejected && !done ? 'var(--text-muted)' : 'var(--text)' }}
-          >
-            {[action.brand, action.item].filter(Boolean).join(' · ') || meta.title}
+          <div className="flex items-center gap-1.5 font-semibold text-[var(--text)]">
+            <ShoppingBag size={15} className="text-[var(--accent)] shrink-0" />
+            <span className="truncate">{meta.title}</span>
           </div>
-          <div className="text-[12px] text-[var(--text-muted)] truncate mt-0.5">
-            {meta.detail}
-          </div>
+          <div className="t-meta truncate mt-0.5">{meta.detail}</div>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {PHONE_ORDER_PLATFORMS.map((p) => {
-            const active = chosen === p.id;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                className="px-2.5 py-1 rounded-full text-[11.5px] font-medium border transition-colors"
-                style={{
-                  background: active ? 'var(--ink-primary)' : 'var(--surface)',
-                  color: active ? '#fff' : 'var(--text-muted)',
-                  borderColor: active ? 'var(--ink-primary)' : 'var(--border)',
-                }}
-                onClick={() => handleSelect(p.id)}
-              >
-                {p.label}
-              </button>
-            );
-          })}
-        </div>
+        <button
+          type="button"
+          disabled={disabled}
+          className={done ? 'cca-btn-ghost text-[var(--ok)] shrink-0' : 'cca-btn-primary shrink-0'}
+          onClick={() => onStart(chosen)}
+        >
+          {done ? <Check size={14} /> : null}
+          {done ? '再次代点' : meta.buttonLabel}
+        </button>
       </div>
-
-      {isPending ? (
-        <div className="flex gap-2 pt-0.5">
-          {onReject && (
+      <div className="flex flex-wrap items-center gap-1.5">
+        {PHONE_ORDER_PLATFORMS.map((p) => {
+          const active = chosen === p.id;
+          return (
             <button
+              key={p.id}
               type="button"
-              disabled={disabled}
-              className="cca-btn-ghost flex-1 py-1.5 text-[12.5px] text-[var(--danger)]"
-              onClick={onReject}
+              className="px-2.5 py-1 rounded-full text-[11.5px] font-medium border transition-colors"
+              style={{
+                background: active ? 'var(--ink-primary)' : 'var(--surface-elevated)',
+                color: active ? '#fff' : 'var(--text-muted)',
+                borderColor: active ? 'var(--ink-primary)' : 'var(--border)',
+              }}
+              onClick={() => handleSelect(p.id)}
             >
-              拒绝
+              {p.label}
             </button>
-          )}
-          <button
-            type="button"
-            disabled={disabled}
-            className="cca-btn-primary flex-[1.4] py-1.5 text-[12.5px]"
-            onClick={() => onStart(chosen)}
-          >
-            <Check size={13.5} />
-            <span>同意代点单</span>
-          </button>
-        </div>
-      ) : done ? (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            disabled={disabled}
-            className="cca-btn-ghost py-1 px-3 text-[12px] text-[var(--ok)]"
-            onClick={() => onStart(chosen)}
-          >
-            再次代点
-          </button>
-        </div>
-      ) : (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            disabled={disabled}
-            className="cca-btn-ghost py-1 px-3 text-[12px]"
-            onClick={() => onStart(chosen)}
-          >
-            改为执行
-          </button>
-        </div>
-      )}
+          );
+        })}
+      </div>
     </div>
   );
 };
 
-const CreationActionIcon: React.FC<{ kind: ApprovalCardKind }> = ({ kind }) => {
-  switch (kind) {
+const InlineActionIcon: React.FC<{ type: CcaAction['type'] }> = ({ type }) => {
+  switch (type) {
     case 'alarm':
-      return <Clock size={15} />;
+      return <Clock size={15} className="text-[var(--accent)] shrink-0" />;
     case 'timer':
-      return <Timer size={15} />;
-    case 'agenda':
-      return <CalendarClock size={15} />;
-    case 'calendar':
-      return <Calendar size={15} />;
-    case 'plan':
-      return <Target size={15} />;
-    case 'route':
-      return <Navigation size={15} />;
+      return <Timer size={15} className="text-[var(--accent)] shrink-0" />;
+    case 'agenda_publish':
+      return <CalendarClock size={15} className="text-[var(--accent)] shrink-0" />;
+    case 'calendar_create':
+      return <Calendar size={15} className="text-[var(--accent)] shrink-0" />;
+    case 'plan_add':
+      return <Target size={15} className="text-[var(--accent)] shrink-0" />;
+    case 'amap_route':
+      return <Navigation size={15} className="text-[var(--accent)] shrink-0" />;
     case 'deeplink':
-      return <ExternalLink size={15} />;
-    case 'media':
-      return <Music size={15} />;
-    case 'pickup':
-      return <Package size={15} />;
-    case 'ledger':
-      return <Wallet size={15} />;
-    case 'proactive':
-      return <SlidersHorizontal size={15} />;
-    case 'ride':
-      return <Car size={15} />;
-    case 'order':
-      return <ShoppingBag size={15} />;
-    case 'phone_task':
-      return <Zap size={15} />;
+      return <ExternalLink size={15} className="text-[var(--accent)] shrink-0" />;
+    case 'media_control':
+      return <Music size={15} className="text-[var(--accent)] shrink-0" />;
+    case 'pickup_add':
+      return <Package size={15} className="text-[var(--accent)] shrink-0" />;
+    case 'ledger_add':
+      return <Wallet size={15} className="text-[var(--accent)] shrink-0" />;
+    case 'proactive_config':
+      return <SlidersHorizontal size={15} className="text-[var(--accent)] shrink-0" />;
+    case 'remind_track':
     case 'notify':
-    case 'reminder':
+      return <Bell size={15} className="text-[var(--accent)] shrink-0" />;
     default:
-      return <Bell size={15} />;
+      return <Zap size={15} className="text-[var(--accent)] shrink-0" />;
   }
 };
 
 const CreationActionCard: React.FC<{
   action: CcaAction;
+  meta: { title: string; detail: string; buttonLabel: string };
   done: boolean;
-  rejected: boolean;
   disabled: boolean;
   onApprove: () => void;
   onOpenAlarmUi?: () => void;
-  onReject?: () => void;
-}> = ({ action, done, rejected, disabled, onApprove, onOpenAlarmUi, onReject }) => {
-  const card = buildApprovalCardFromAction(action);
-  const isPending = !done && !rejected;
-  const isAlarm = action.type === 'alarm';
-  const isRepeatLaunch =
-    action.type === 'amap_route' || action.type === 'deeplink' || action.type === 'media_control';
-  const isExecKind =
-    card.kind === 'ride' ||
-    card.kind === 'order' ||
-    card.kind === 'phone_task' ||
-    card.kind === 'route' ||
-    card.kind === 'deeplink' ||
-    card.kind === 'media';
-  const showHeroClock =
-    card.kind === 'alarm' ||
-    card.kind === 'timer' ||
-    card.kind === 'pickup' ||
-    card.kind === 'ledger';
-  const isLedgerIncome =
-    card.kind === 'ledger' && action.type === 'ledger_add' && action.direction === 'income';
-
-  const doneLabel = isExecKind
-    ? '已同意执行'
-    : card.kind === 'proactive'
-      ? '已同意应用'
-      : '已同意创建';
-  const statusBadge = done
-    ? { label: doneLabel, bg: 'var(--ok-soft)', color: 'var(--ok)' }
-    : rejected
-      ? { label: '已拒绝', bg: 'var(--surface-elevated)', color: 'var(--text-muted)' }
-      : { label: '待确认', bg: 'var(--amber-soft)', color: 'var(--amber)' };
+}> = ({ action, meta, done, disabled, onApprove, onOpenAlarmUi }) => {
+  const doneLabel =
+    action.type === 'alarm'
+      ? '已创建 · 调整'
+      : action.type === 'amap_route' || action.type === 'deeplink'
+        ? '再次打开'
+        : action.type === 'media_control'
+          ? '再次执行'
+          : action.type === 'remind_track'
+            ? '已记下'
+            : action.type === 'plan_add' || action.type === 'agenda_publish' || action.type === 'pickup_add'
+              ? '已加入'
+              : action.type === 'ledger_add'
+                ? '已记账'
+                : action.type === 'proactive_config'
+                  ? '已应用'
+                  : '已执行';
 
   return (
-    <div
-      className="cca-card px-4 py-3.5 flex flex-col gap-2.5"
-      style={{
-        borderColor: isPending ? 'rgba(217, 119, 6, 0.28)' : 'var(--border)',
-      }}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className="w-7 h-7 rounded-xl flex items-center justify-center shrink-0"
-            style={{
-              background: rejected && !done ? 'var(--surface-elevated)' : 'var(--accent-soft)',
-              color: rejected && !done ? 'var(--text-muted)' : 'var(--accent)',
-            }}
-          >
-            <CreationActionIcon kind={card.kind} />
-          </span>
-          <span className="text-[13px] font-semibold text-[var(--text)] truncate">
-            {card.categoryLabel}
-          </span>
+    <div className="cca-card px-4 py-3 flex items-center justify-between gap-3">
+      <div className="min-w-0">
+        <div className="flex items-center gap-1.5 font-semibold text-[var(--text)]">
+          <InlineActionIcon type={action.type} />
+          <span className="truncate">{meta.title}</span>
         </div>
-        <span
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0"
-          style={{ background: statusBadge.bg, color: statusBadge.color }}
-        >
-          {done ? <Check size={11} /> : null}
-          <span>{statusBadge.label}</span>
-        </span>
+        {meta.detail ? (
+          <div className="t-meta truncate mt-0.5">{meta.detail}</div>
+        ) : null}
       </div>
-
-      {showHeroClock ? (
-        <div className="rounded-xl bg-[var(--surface-elevated)] px-3 py-2.5 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex items-baseline gap-2 flex-wrap">
-              <span
-                className="text-[22px] font-bold tracking-[-0.03em] tabular leading-none"
-                style={{
-                  color:
-                    rejected && !done
-                      ? 'var(--text-muted)'
-                      : isLedgerIncome
-                        ? 'var(--ok)'
-                        : 'var(--text)',
-                }}
-              >
-                {card.heroTime}
-              </span>
-              {card.repeatLabel && (
-                <span className="text-[11px] font-medium px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">
-                  {card.repeatLabel}
-                </span>
-              )}
-            </div>
-            <div className="text-[12.5px] text-[var(--text-muted)] truncate mt-1">
-              {card.headline}
-            </div>
-          </div>
-        </div>
-      ) : card.kind === 'agenda' && card.agendaItems ? (
-        <div className="rounded-xl bg-[var(--surface-elevated)] p-2.5 flex flex-col gap-1.5">
-          <div className="text-[12px] font-medium text-[var(--text-muted)] px-1">
-            {card.headline}
-          </div>
-          {card.agendaItems.slice(0, 4).map((it, idx) => (
-            <div
-              key={`${it.time}-${it.title}-${idx}`}
-              className="flex items-start gap-2 pl-2 border-l-2 border-[var(--accent)] text-[12.5px]"
-            >
-              <span className="font-semibold text-[var(--accent)] tabular shrink-0">
-                {it.time}
-              </span>
-              <span className="text-[var(--text)] truncate min-w-0 flex-1">{it.title}</span>
-            </div>
-          ))}
-          {card.agendaItems.length > 4 && (
-            <div className="text-[11px] text-[var(--text-faint)] pl-2">
-              还有 {card.agendaItems.length - 4} 项安排…
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="rounded-xl bg-[var(--surface-elevated)] px-3 py-2.5 flex flex-col gap-1">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span
-              className="text-[13.5px] font-semibold leading-snug break-words"
-              style={{ color: rejected && !done ? 'var(--text-muted)' : 'var(--text)' }}
-            >
-              {card.headline}
-            </span>
-            {card.urgent && (
-              <span className="px-1.5 py-0.5 rounded-full bg-[var(--danger-soft)] text-[var(--danger)] text-[10.5px] font-semibold shrink-0">
-                {card.kind === 'plan' ? '高优' : '紧急'}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1.5 flex-wrap text-[12px] text-[var(--text-muted)]">
-            {card.heroTime && <span className="tabular font-medium text-[var(--accent)]">{card.heroTime}</span>}
-            {card.heroTime && card.repeatLabel && <span>·</span>}
-            {card.repeatLabel && <span>{card.repeatLabel}</span>}
-            {card.fields
-              .filter((f) => f.label !== '重复' && f.label !== '优先级')
-              .slice(0, 1)
-              .map((f) => (
-                <React.Fragment key={f.label}>
-                  {(card.heroTime || card.repeatLabel) && <span>·</span>}
-                  <span className="truncate">{f.value}</span>
-                </React.Fragment>
-              ))}
-          </div>
-        </div>
-      )}
-
-      {isPending && (
-        <div className="flex gap-2 pt-0.5">
-          {onReject && (
-            <button
-              type="button"
-              disabled={disabled}
-              className="cca-btn-ghost flex-1 py-1.5 text-[12.5px] text-[var(--danger)]"
-              onClick={onReject}
-            >
-              拒绝
-            </button>
-          )}
-          <button
-            type="button"
-            disabled={disabled}
-            className="cca-btn-primary flex-[1.4] py-1.5 text-[12.5px]"
-            onClick={onApprove}
-          >
-            <Check size={13.5} />
-            <span>{card.confirmLabel}</span>
-          </button>
-        </div>
-      )}
-
-      {done && isAlarm && onOpenAlarmUi && (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            disabled={disabled}
-            className="cca-btn-ghost py-1 px-3 text-[12px]"
-            onClick={onOpenAlarmUi}
-          >
-            打开时钟调整
-          </button>
-        </div>
-      )}
-
-      {done && isRepeatLaunch && (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            disabled={disabled}
-            className="cca-btn-ghost py-1 px-3 text-[12px] text-[var(--ok)]"
-            onClick={onApprove}
-          >
-            {action.type === 'media_control' ? '再次执行' : '再次打开'}
-          </button>
-        </div>
-      )}
-
-      {rejected && !done && (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            disabled={disabled}
-            className="cca-btn-ghost py-1 px-3 text-[12px]"
-            onClick={onApprove}
-          >
-            {isExecKind ? '改为执行' : '改为创建'}
-          </button>
-        </div>
-      )}
+      <button
+        type="button"
+        disabled={disabled}
+        className={done ? 'cca-btn-ghost text-[var(--ok)] shrink-0' : 'cca-btn-primary shrink-0'}
+        onClick={() => {
+          if (done && action.type === 'alarm' && onOpenAlarmUi) {
+            onOpenAlarmUi();
+          } else {
+            onApprove();
+          }
+        }}
+      >
+        {done ? <Check size={14} /> : null}
+        {done ? doneLabel : meta.buttonLabel}
+      </button>
     </div>
   );
 };
@@ -1048,7 +648,8 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
   onPoke,
   executingKey,
   onAction,
-  onRejectAction,
+  onProactiveAction,
+  onRejectAction: _onRejectAction,
   canRegenerate,
   isPressing,
   isMenuOpen,
@@ -1164,6 +765,7 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
             food: { label: '取餐提醒', Icon: Utensils },
             schedule: { label: '日程提醒', Icon: Calendar },
             briefing: { label: '每日简报', Icon: Bell },
+            habit: { label: '习惯陪伴', Icon: Sparkles },
           };
           const m = (msg.proactiveCategory && catMeta[msg.proactiveCategory]) || {
             label: '主动提醒',
@@ -1171,9 +773,14 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
           };
           const IconComp = m.Icon;
           return (
-            <div className="inline-flex items-center gap-1 px-2 py-0.5 mb-1.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-medium">
-              <IconComp size={11} />
-              <span>{m.label}</span>
+            <div className="flex items-center gap-2 mb-1.5">
+              <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-medium">
+                <IconComp size={11} />
+                <span>{m.label}</span>
+              </div>
+              <span className="text-[11px] text-[var(--text-faint)] tabular">
+                {formatShortTime(msg.createdAt)}
+              </span>
             </div>
           );
         })()}
@@ -1228,13 +835,101 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
           ) : null}
         </div>
 
+        {msg.proactive && onProactiveAction && !msg.streaming && (() => {
+          const resolvedLabels: Record<ProactiveResolvedAction, string> = {
+            done: '✓ 已完成',
+            phase_done: '✓ 已完成',
+            snooze: '已推迟 10 分钟',
+            phase_delay: '后续安排已顺延 15 分钟',
+            mute: '已静音此类提醒',
+            habit_accept: '✓ 已记住该习惯',
+            habit_reject: '已跳过',
+          };
+          if (msg.proactiveResolvedAction) {
+            return (
+              <div className="mt-2 flex items-center" data-no-longpress="true">
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--surface-elevated)] text-[var(--text-muted)] text-[11.5px] font-medium">
+                  {resolvedLabels[msg.proactiveResolvedAction]}
+                </span>
+              </div>
+            );
+          }
+          if (msg.proactiveActionMode === 'phase_check') {
+            return (
+              <div className="mt-2 flex flex-wrap items-center gap-2" data-no-longpress="true">
+                <button
+                  type="button"
+                  className="cca-btn-ghost py-1 px-2.5 text-[12px]"
+                  onClick={() => onProactiveAction(msg.id, 'phase_done')}
+                >
+                  做完了
+                </button>
+                <button
+                  type="button"
+                  className="cca-btn-ghost py-1 px-2.5 text-[12px]"
+                  onClick={() => onProactiveAction(msg.id, 'phase_delay')}
+                >
+                  还没，顺延 15 分
+                </button>
+              </div>
+            );
+          }
+          if (msg.proactiveActionMode === 'habit') {
+            return (
+              <div className="mt-2 flex flex-wrap items-center gap-2" data-no-longpress="true">
+                <button
+                  type="button"
+                  className="cca-btn-ghost py-1 px-2.5 text-[12px]"
+                  onClick={() => onProactiveAction(msg.id, 'habit_accept')}
+                >
+                  好，以后提醒
+                </button>
+                <button
+                  type="button"
+                  className="cca-btn-ghost py-1 px-2.5 text-[12px]"
+                  onClick={() => onProactiveAction(msg.id, 'habit_reject')}
+                >
+                  不用
+                </button>
+              </div>
+            );
+          }
+          if (msg.proactiveActionMode === 'reminder' || msg.proactiveReminderId) {
+            return (
+              <div className="mt-2 flex flex-wrap items-center gap-2" data-no-longpress="true">
+                <button
+                  type="button"
+                  className="cca-btn-ghost py-1 px-2.5 text-[12px]"
+                  onClick={() => onProactiveAction(msg.id, 'done')}
+                >
+                  完成了
+                </button>
+                <button
+                  type="button"
+                  className="cca-btn-ghost py-1 px-2.5 text-[12px]"
+                  onClick={() => onProactiveAction(msg.id, 'snooze')}
+                >
+                  推迟 10 分
+                </button>
+                <button
+                  type="button"
+                  className="cca-btn-ghost py-1 px-2.5 text-[12px]"
+                  onClick={() => onProactiveAction(msg.id, 'mute')}
+                >
+                  不用提醒这类
+                </button>
+              </div>
+            );
+          }
+          return null;
+        })()}
+
         {msg.actions && msg.actions.length > 0 && (
           <div className="flex flex-col gap-2 mt-3">
             {msg.actions.map((action, idx) => {
               const meta = describeCcaAction(action);
               const execKey = `${msg.id}-${idx}`;
               const done = msg.executedActionKeys?.includes(String(idx));
-              const rejected = msg.rejectedActionKeys?.includes(String(idx));
               if (action.type === 'phone_order') {
                 return (
                   <PhoneOrderActionCard
@@ -1242,14 +937,10 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
                     action={action}
                     meta={meta}
                     done={Boolean(done)}
-                    rejected={Boolean(rejected)}
                     disabled={executingKey === execKey}
                     onStart={(chosenPlatform) => {
                       onAction(msg.id, idx, { ...action, platform: chosenPlatform }, false);
                     }}
-                    onReject={
-                      onRejectAction ? () => onRejectAction(msg.id, String(idx)) : undefined
-                    }
                   />
                 );
               }
@@ -1260,14 +951,10 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
                     action={action}
                     meta={meta}
                     done={Boolean(done)}
-                    rejected={Boolean(rejected)}
                     disabled={executingKey === execKey}
                     onLaunch={(chosenPlatform, mode) => {
                       onAction(msg.id, idx, { ...action, platform: chosenPlatform, mode }, false);
                     }}
-                    onReject={
-                      onRejectAction ? () => onRejectAction(msg.id, String(idx)) : undefined
-                    }
                   />
                 );
               }
@@ -1278,14 +965,10 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
                     action={action}
                     meta={meta}
                     done={Boolean(done)}
-                    rejected={Boolean(rejected)}
                     disabled={executingKey === execKey}
                     onStart={(chosenPlatform) => {
                       onAction(msg.id, idx, { ...action, platform: chosenPlatform }, false);
                     }}
-                    onReject={
-                      onRejectAction ? () => onRejectAction(msg.id, String(idx)) : undefined
-                    }
                   />
                 );
               }
@@ -1294,17 +977,14 @@ const AssistantMessageBubble: React.FC<AssistantMessageBubbleProps> = ({
                   <CreationActionCard
                     key={execKey}
                     action={action}
+                    meta={meta}
                     done={Boolean(done)}
-                    rejected={Boolean(rejected)}
                     disabled={executingKey === execKey}
                     onApprove={() => onAction(msg.id, idx, action, false)}
                     onOpenAlarmUi={
                       action.type === 'alarm'
                         ? () => onAction(msg.id, idx, action, true)
                         : undefined
-                    }
-                    onReject={
-                      onRejectAction ? () => onRejectAction(msg.id, String(idx)) : undefined
                     }
                   />
                 );
@@ -1509,6 +1189,7 @@ export const ChatMessageStream: React.FC<ChatMessageStreamProps> = ({
   onMarkActionExecuted,
   onRejectAction,
   onActionExecutedSuccess,
+  onProactiveAction,
   onFollowUp,
   onRecallMessage,
   onRegenerateMessage,
@@ -1707,7 +1388,7 @@ export const ChatMessageStream: React.FC<ChatMessageStreamProps> = ({
           ? (msg.streaming ? stripIncompleteActionFence(msg.content) : msg.content)
           : (msg.streaming ? stripIncompleteActionFence(msg.content) : msg.content);
         const isLatestAssistant = !isUser && msgIdx === lastAssistantIdx;
-        const canRegenerate = !isUser && !msg.streaming && hasPrecedingUserMessage(messages, msgIdx);
+        const canRegenerate = !isUser && !msg.streaming && !msg.proactive && hasPrecedingUserMessage(messages, msgIdx);
         const shouldAnimate = animateMsgIds.has(msg.id);
         const enterClass = shouldAnimate
           ? isUser
@@ -1911,6 +1592,7 @@ export const ChatMessageStream: React.FC<ChatMessageStreamProps> = ({
                 onRejectAction={onRejectAction}
                 executingKey={executingKey}
                 onAction={handleAction}
+                onProactiveAction={onProactiveAction}
                 canRegenerate={canRegenerate}
                 isPressing={pressingMsgId === msg.id}
                 isMenuOpen={isMenuOpen}

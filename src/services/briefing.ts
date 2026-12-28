@@ -159,6 +159,10 @@ export async function runBriefingDirect(
       body: item.summary.slice(0, 220),
       delaySeconds: 1,
       urgent: false,
+      category: 'briefing',
+      actionMode: 'scene',
+      feedId: item.id,
+      deliverToChat: true,
     }).catch(() => {});
   }
   return { ok: true, latest: item };

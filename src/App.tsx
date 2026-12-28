@@ -100,6 +100,7 @@ import { AGENDA_CHANGED_EVENT } from './services/agenda';
 import { applyPhaseShift, normalizeTopic, recordBehaviorEvent } from './services/behaviorLog';
 import { confirmHabitRule, markHabitsAskedChat, rejectHabitRule, repeatLabelZh, runHabitMiningIfDue } from './services/habitMiner';
 import { loadAutoRemindConfig, saveAutoRemindConfig } from './services/proactivePlanner';
+import { buildProactiveChatMessage, collectDueWebReminders } from './services/proactiveDelivery';
 import { runProactivePlanner } from './services/proactiveRunner';
 import { runWeeklyReportIfDue } from './services/weeklyReport';
 import { executeCcaAction, extractUrlsFromText, isWeChatEvent, matchesKeywords } from './services/actions';
@@ -145,6 +146,7 @@ import type {
   PlanItem,
   ProactiveConfig,
   ProactiveReminder,
+  ProactiveResolvedAction,
   ProactiveSceneId,
   ProactiveStatus,
   ResolvedLinkPreview,
@@ -360,6 +362,9 @@ export function App() {
   const deliveredProactiveIdsRef = useRef<Set<string>>(
     new Set(loadJson<string[]>(STORAGE_KEYS.deliveredProactiveIds, []))
   );
+  const resolvedReminderActionsRef = useRef<Map<string, ProactiveResolvedAction>>(new Map());
+  const [unreadProactiveCount, setUnreadProactiveCount] = useState(0);
+  const viewingMainChatRef = useRef(true);
 
   const [tab, setTab] = useState<TabId>(init.tab);
   const [tabDir, setTabDir] = useState<'forward' | 'backward' | 'fade'>('fade');
@@ -403,6 +408,14 @@ export function App() {
   const [openPluginId, setOpenPluginId] = useState<string | null>(init.openPluginId);
   const openPluginIdRef = useRef<string | null>(openPluginId);
   openPluginIdRef.current = openPluginId;
+  const isViewingMainChat = tab === 'home' && !activeSideChatId && !openPluginId && !profileOpen;
+  viewingMainChatRef.current = isViewingMainChat;
+
+  useEffect(() => {
+    if (isViewingMainChat) {
+      setUnreadProactiveCount(0);
+    }
+  }, [isViewingMainChat]);
 
   useEffect(() => {
     return subscribeBusEvent('plugin.data.changed', (ev) => {
@@ -715,6 +728,8 @@ export function App() {
             title: `我记住了一个你的习惯：${h.title}`,
             body: `看你最近经常在${repeatLabelZh(h.repeat)} ${h.time} 左右「${h.title}」，要不要以后自动提前 ${h.leadMinutes} 分钟提醒你？直接回复「好，记住」或「不用」就行。`,
             receivedAt: Date.now(),
+            reminderId: h.id,
+            actionMode: 'habit',
           }));
           deliverProactiveRef.current?.(items);
           markHabitsAskedChat(res.unaskedForChat.map((h) => h.id));
@@ -751,6 +766,30 @@ export function App() {
       if (!log) return;
       const now = log.timestamp || Date.now();
       const targetId = log.reminderId || '';
+      const resolvedKind: ProactiveResolvedAction | null =
+        log.action === 'done' ||
+        log.action === 'snooze' ||
+        log.action === 'mute' ||
+        log.action === 'habit_accept' ||
+        log.action === 'habit_reject' ||
+        log.action === 'phase_done' ||
+        log.action === 'phase_delay'
+          ? log.action
+          : null;
+      if (resolvedKind && targetId) {
+        resolvedReminderActionsRef.current.set(targetId, resolvedKind);
+        setMessages((prev) => {
+          let changed = false;
+          const next = prev.map((m) => {
+            if (m.proactive && m.proactiveReminderId === targetId && !m.proactiveResolvedAction) {
+              changed = true;
+              return { ...m, proactiveResolvedAction: resolvedKind };
+            }
+            return m;
+          });
+          return changed ? next : prev;
+        });
+      }
       if (log.action === 'done') {
         recordBehaviorEvent({ type: 'reminder_done', at: now, title: log.title, reminderId: targetId });
         if (targetId) {
@@ -809,6 +848,45 @@ export function App() {
       }
     },
     [refreshReminders, scheduleProactiveReplan, showToast]
+  );
+
+  const handleProactiveMessageAction = useCallback(
+    (msgId: string, action: ProactiveResolvedAction) => {
+      const msg = messagesRef.current.find((m) => m.id === msgId);
+      if (!msg) return;
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msgId ? { ...m, proactiveResolvedAction: action } : m))
+      );
+      const title = (msg.proactiveTitle || msg.content.replace(/^\*\*|\*\*$/g, '').slice(0, 40)).trim() || 'Zest 提醒';
+      const log: NotificationActionLog = {
+        id: `chat-act-${Date.now()}`,
+        notificationId: 0,
+        action,
+        title,
+        reminderId: msg.proactiveReminderId || '',
+        actionMode: msg.proactiveActionMode || 'reminder',
+        timestamp: Date.now(),
+      };
+      if (action === 'snooze') {
+        const cleanBody = msg.content.replace(/^\*\*[^*]+\*\*\s*/, '').slice(0, 160) || '推迟的提醒到点啦～';
+        ccaBridge.scheduleNotification({
+          id: 5_500_000 + Math.floor(Math.random() * 400_000),
+          title,
+          body: cleanBody,
+          delaySeconds: 600,
+          urgent: false,
+          reminderId: log.reminderId,
+          actionMode: msg.proactiveActionMode || 'reminder',
+          category: msg.proactiveCategory || 'schedule',
+          deliverToChat: true,
+        }).catch(() => {});
+        showToast('已推迟 10 分钟，到点再叫你');
+      } else if (action === 'done' || action === 'phase_done') {
+        showToast('好啦，已记为完成');
+      }
+      handleNotificationFeedback(log);
+    },
+    [handleNotificationFeedback, showToast]
   );
 
   const refreshPlans = useCallback(async () => {
@@ -1027,7 +1105,7 @@ export function App() {
       delivered.add(item.id);
     }
     try {
-      const ids = Array.from(delivered).slice(-200);
+      const ids = Array.from(delivered).slice(-300);
       deliveredProactiveIdsRef.current = new Set(ids);
       localStorage.setItem(STORAGE_KEYS.deliveredProactiveIds, JSON.stringify(ids));
     } catch {}
@@ -1047,34 +1125,15 @@ export function App() {
 
     const incomingMsgs: ChatMessage[] = [...toDeliver]
       .sort((a, b) => (a.receivedAt || 0) - (b.receivedAt || 0))
-      .map((item) => {
-        const contentParts = [
-          item.title ? `**${item.title}**` : '',
-          item.body || '',
-        ].filter(Boolean);
-        const ts =
-          item.receivedAt ||
-          (typeof item.deliverAt === 'number' ? item.deliverAt : Date.now());
-        return {
-          id: `proactive-${item.id}`,
-          role: 'assistant' as const,
-          proactive: true,
-          proactiveCategory: item.category,
-          content: contentParts.join('\n\n') || '你有一条新的提醒',
-          createdAt: ts,
-          ...(item.deepLinkUrl
-            ? {
-                actions: [
-                  {
-                    type: 'deeplink' as const,
-                    label: item.deepLinkLabel || '前往查看',
-                    url: item.deepLinkUrl,
-                  },
-                ],
-              }
-            : {}),
-        };
-      });
+      .map((item) =>
+        buildProactiveChatMessage(
+          item,
+          item.reminderId ? resolvedReminderActionsRef.current.get(item.reminderId) : undefined
+        )
+      );
+
+    const existingNow = new Set(messagesRef.current.map((m) => m.id));
+    const freshNow = incomingMsgs.filter((m) => !existingNow.has(m.id));
 
     setMessages((prev) => {
       const existing = new Set(prev.map((m) => m.id));
@@ -1082,7 +1141,29 @@ export function App() {
       if (fresh.length === 0) return prev;
       return [...prev, ...fresh].slice(-80);
     });
-  }, []);
+
+    if (freshNow.length > 0 && !viewingMainChatRef.current) {
+      setUnreadProactiveCount((c) => c + freshNow.length);
+      const newest = freshNow[freshNow.length - 1];
+      if (Date.now() - newest.createdAt < 120_000) {
+        const preview = (newest.proactiveTitle || newest.content).replace(/\*\*/g, '').replace(/\s+/g, ' ').trim().slice(0, 26);
+        showToast(
+          `Zest 发来新提醒：${preview}`,
+          {
+            label: '去查看',
+            onAction: () => {
+              setProfileOpen(false);
+              setOpenPluginId(null);
+              setActiveSideChatId(null);
+              navigateTab('home');
+              setToast(null);
+            },
+          },
+          5000
+        );
+      }
+    }
+  }, [navigateTab, showToast]);
   deliverProactiveRef.current = deliverProactiveItemsToChat;
 
   const pollInbox = useCallback(async () => {
@@ -1095,11 +1176,27 @@ export function App() {
       return;
     }
     try {
+      const remRes = await fetchReminders(settingsRef.current);
+      const dueItems = collectDueWebReminders(remRes.items || [], Date.now(), deliveredProactiveIdsRef.current);
+      if (dueItems.length > 0) {
+        for (const item of dueItems) {
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            try {
+              new Notification(item.title, { body: item.body });
+            } catch {}
+          }
+        }
+        deliverProactiveItemsToChat(dueItems);
+      }
+    } catch {}
+    try {
       const res = await fetchInbox(settingsRef.current);
       if (res.items.length === 0) return;
       for (const item of res.items) {
         if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-          new Notification(item.title, { body: item.body });
+          try {
+            new Notification(item.title, { body: item.body });
+          } catch {}
         }
         await ackInbox(settingsRef.current, item.id).catch(() => {});
       }
@@ -1152,6 +1249,20 @@ export function App() {
         refreshCalendar();
         checkForUpdate(false);
         pollInbox();
+        if (isNativeAndroid) {
+          ccaBridge.consumeNotificationActions()
+            .then((logs) => {
+              if (logs.items.length > 0) {
+                setActionLogs((prev) => {
+                  const seen = new Set(prev.map((p) => p.id));
+                  const fresh = logs.items.filter((x) => !seen.has(x.id));
+                  return fresh.length > 0 ? [...fresh, ...prev].slice(0, 40) : prev;
+                });
+                for (const item of logs.items) handleNotificationFeedback(item);
+              }
+            })
+            .catch(() => {});
+        }
         recordBehaviorEvent({ type: 'app_open' });
         scheduleProactiveReplan('visible');
         runBackgroundProactiveTasks();
@@ -1568,7 +1679,7 @@ export function App() {
       let lastActionProgressLen = -1;
       let lastActionClosed = false;
       const savedPluginCards: CcaAction[] = [];
-      const decidedCreationCards: Array<{ action: CcaAction; approved: boolean }> = [];
+      const proposedCards: CcaAction[] = [];
       let hadCreationToolAttempt = false;
 
       const finalUserMsg: ChatMessage = uploadedAttachments
@@ -1629,6 +1740,18 @@ export function App() {
               )
             );
           },
+          onProposeCard: (cardAction) => {
+            if (cancelled) return;
+            hadCreationToolAttempt = true;
+            const dup = proposedCards.some(
+              (existing) =>
+                existing.type === cardAction.type &&
+                JSON.stringify(existing) === JSON.stringify(cardAction)
+            );
+            if (!dup) {
+              proposedCards.push(cardAction);
+            }
+          },
           onConfirmTool: async (req) => {
             const isCreation = req.confirmMode === 'creation';
             const sessionKey = `${req.serverName}:${req.toolName}`;
@@ -1678,12 +1801,11 @@ export function App() {
             void refreshApprovals();
             if (isCreation) {
               hadCreationToolAttempt = true;
-              const approvedFlag = typeof decision === 'boolean' ? decision : Boolean(decision?.approved);
               const editedArgs =
                 typeof decision === 'object' && decision?.editedArgs ? decision.editedArgs : req.args;
               const cardAction = toolCallToCcaAction(req.toolName, editedArgs);
               if (cardAction) {
-                decidedCreationCards.push({ action: cardAction, approved: approvedFlag });
+                proposedCards.push(cardAction);
               }
             }
             return decision;
@@ -1753,8 +1875,8 @@ export function App() {
             const { cleanText, actions: parsedActions } = parseCcaActions(acc);
             const actions: CcaAction[] = [];
             for (const act of parsedActions) {
-              const dupInToolCards = decidedCreationCards.some(
-                (dc) => dc.action.type === act.type
+              const dupInToolCards = proposedCards.some(
+                (pc) => pc.type === act.type
               );
               if (!dupInToolCards) {
                 actions.push(act);
@@ -1768,38 +1890,19 @@ export function App() {
                 actions.push(card);
               }
             }
-            const autoExecuted: string[] = [];
-            const autoRejected: string[] = [];
-            for (const dc of decidedCreationCards) {
-              const idxStr = String(actions.length);
-              actions.push(dc.action);
-              if (dc.approved) autoExecuted.push(idxStr);
-              else autoRejected.push(idxStr);
+            for (const pc of proposedCards) {
+              actions.push(pc);
             }
+            const autoExecuted: string[] = [];
             let hasTrackAction = hadCreationToolAttempt;
             let hasPlanAction = hadCreationToolAttempt;
             let hasPickupAction = hadCreationToolAttempt;
-            const pendingCreationQueueItems: Array<{
-              sideId: string | null;
-              messageId: string;
-              actionIndex: number;
-              action: CcaAction;
-            }> = [];
             actions.forEach((act, idx) => {
               const idxKey = String(idx);
-              if (autoExecuted.includes(idxKey) || autoRejected.includes(idxKey)) {
-                return;
-              }
               if (isCreationApprovalAction(act)) {
                 hasTrackAction = true;
                 hasPlanAction = true;
                 hasPickupAction = true;
-                pendingCreationQueueItems.push({
-                  sideId: sideId ?? null,
-                  messageId: assistantId,
-                  actionIndex: idx,
-                  action: act,
-                });
                 return;
               }
               if (act.type === 'remind_update' || act.type === 'remind_complete' || act.type === 'remind_delete') {
@@ -1906,14 +2009,9 @@ export function App() {
                     : {}),
                   actions: actions.length > 0 ? actions : undefined,
                   executedActionKeys: autoExecuted.length > 0 ? autoExecuted : undefined,
-                  rejectedActionKeys: autoRejected.length > 0 ? autoRejected : undefined,
                 };
               })
             );
-            if (pendingCreationQueueItems.length > 0) {
-              pendingActionQueueRef.current.push(...pendingCreationQueueItems);
-              openNextQueuedActionApprovalRef.current();
-            }
             if (activeStreamsRef.current.get(threadKey)?.assistantId === assistantId) {
               activeStreamsRef.current.delete(threadKey);
               syncStreamingThreads();
@@ -2790,6 +2888,14 @@ export function App() {
       if (!cancelled && pendingCap?.item) handleIncomingScreenCapture(pendingCap.item);
       const pendingUndos = await ccaBridge.consumeLedgerUndoEvents?.().catch(() => null);
       if (!cancelled && pendingUndos?.ids?.length) setLedgerRefreshSignal((n) => n + 1);
+      const pendingOpen = await ccaBridge.consumePendingOpenTab?.().catch(() => null);
+      if (!cancelled && pendingOpen?.tab === 'home') {
+        setProfileOpen(false);
+        setOpenPluginId(null);
+        setActiveSideChatId(null);
+        navigateTab('home');
+        void pollInbox();
+      }
       const logs = await ccaBridge.consumeNotificationActions();
       if (!cancelled && logs.items.length > 0) {
         setActionLogs((prev) => [...logs.items, ...prev].slice(0, 40));
@@ -2848,6 +2954,17 @@ export function App() {
         handleNotificationFeedback(log);
       }));
       await register(ccaBridge.addListener('hubInbox', (item) => deliverProactiveItemsToChat([item])));
+      await register(
+        ccaBridge.addListener('openTab', (ev) => {
+          if (ev?.tab === 'home') {
+            setProfileOpen(false);
+            setOpenPluginId(null);
+            setActiveSideChatId(null);
+            navigateTab('home');
+            void pollInbox();
+          }
+        })
+      );
       await register(
         ccaBridge.addListener('phoneAgentStatus', (ev) => {
           if (!ev?.state) return;
@@ -3466,6 +3583,7 @@ export function App() {
                   handleMarkActionRejected(null, msgId, actionKey)
                 }
                 onActionExecutedSuccess={refreshAfterAction}
+                onProactiveAction={handleProactiveMessageAction}
                 onRecallMessage={(msgId) => handleRecallMessage(null, msgId)}
                 onRegenerateMessage={(msgId) => handleRegenerateMessage(null, msgId)}
                 onEditResendMessage={(msgId, newText, atts, replyTo) =>
@@ -3735,6 +3853,9 @@ export function App() {
               }}
             >
               <MessageCircle size={20} strokeWidth={1.9} />
+              {unreadProactiveCount > 0 && tab !== 'home' && (
+                <span className="cca-tab-dot" aria-label="有新的主动提醒消息" />
+              )}
             </button>
             <button
               type="button"

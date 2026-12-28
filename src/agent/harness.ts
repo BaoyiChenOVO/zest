@@ -1,7 +1,8 @@
-import { buildApprovalCardFromTool, needsCreationApproval } from '../services/approvalCards';
+import { buildApprovalCardFromTool, needsCreationApproval, toolCallToCcaAction } from '../services/approvalCards';
 import { describeBuiltinToolStep, executeBuiltinTool, isBuiltinTool, type BuiltinToolExecContext } from '../services/builtinTools';
 import { callMcpTool } from '../services/mcpClient';
 import type {
+  CcaAction,
   ChatMessage,
   LlmRuntimeConfig,
   McpToolDefinition,
@@ -35,6 +36,7 @@ export interface HarnessCallbacks {
   onFoldInterimToThinking?: (interimText: string) => void;
   onReplaceContent?: (newContent: string) => void;
   onTruncated?: () => void;
+  onProposeCard?: (action: CcaAction) => void;
   onConfirmTool?: (confirm: Omit<PendingMcpConfirm, 'resolve'>) => Promise<ToolConfirmDecision>;
   onDone: () => void;
   onError: (message: string) => void;
@@ -411,6 +413,30 @@ export async function runAgentHarness(opts: HarnessRunOptions): Promise<void> {
       });
 
       const isCreationConfirm = isBuiltin && needsCreationApproval(def.toolName, args);
+      if (isCreationConfirm && callbacks.onProposeCard) {
+        const cardAction = toolCallToCcaAction(def.toolName, args);
+        if (cardAction) {
+          const previewCard = buildApprovalCardFromTool(def.toolName, def.serverName, args);
+          callbacks.onProposeCard(cardAction);
+          callbacks.onStep?.({
+            id: stepId,
+            kind: 'tool',
+            label: `已生成卡片：${previewCard.categoryLabel}`,
+            detail: previewCard.heroTime ? `${previewCard.heroTime} · ${previewCard.headline}` : previewCard.headline,
+            status: 'done',
+            startedAt: stepStart,
+            endedAt: Date.now(),
+          });
+          pushTrace('tool_result', `已生成内联卡片 ${def.toolName}`);
+          apiMessages.push({
+            role: 'tool',
+            tool_call_id: callId,
+            content: `已在聊天消息下方为用户生成「${previewCard.categoryLabel}」内联操作卡片（等待用户点击卡片按钮执行，尚未执行）。请用 1~2 句简短自然的话告诉用户直接点下方卡片即可，不要再文字反问「可以吗 / 回一句设」，也不要说「已取消」或「已设好」。`,
+          });
+          continue;
+        }
+      }
+
       let approved = true;
       let effectiveArgs = args;
       if ((def.sensitive || isCreationConfirm) && callbacks.onConfirmTool) {

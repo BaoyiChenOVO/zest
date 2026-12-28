@@ -247,6 +247,9 @@ export async function handlePluginCall(
         urgent: Boolean(params.urgent),
         deepLinkUrl: typeof params.deepLinkUrl === 'string' ? params.deepLinkUrl : undefined,
         deepLinkLabel: typeof params.deepLinkLabel === 'string' ? params.deepLinkLabel : undefined,
+        category: 'schedule',
+        actionMode: 'reminder',
+        deliverToChat: true,
       });
       return { ok: true };
     }
@@ -350,24 +353,6 @@ export async function handlePluginCall(
         deepLinkUrl: typeof params.deepLinkUrl === 'string' ? params.deepLinkUrl : undefined,
         deepLinkLabel: typeof params.deepLinkLabel === 'string' ? params.deepLinkLabel : undefined,
       });
-      // Schedule a local notification fallback if within the next 7 days
-      const now = Date.now();
-      const sortedLeads = [...leadMinutes].sort((a, b) => a - b);
-      const leadMin = sortedLeads.length > 0 ? sortedLeads[0] : 15;
-      const fireAt = dueMs - leadMin * 60_000;
-      const targetAt = fireAt > now + 10_000 ? fireAt : dueMs;
-      if (targetAt > now + 5_000 && targetAt - now <= 7 * 24 * 3600_000) {
-        const delaySeconds = Math.round((targetAt - now) / 1000);
-        await ccaBridge
-          .scheduleNotification({
-            id: 4_000_000 + Math.floor(Math.random() * 500_000),
-            title: targetAt < dueMs ? `快到点了：${title}` : `提醒：${title}`,
-            body: note || `记得处理「${title}」～`,
-            delaySeconds,
-            urgent,
-          })
-          .catch(() => {});
-      }
       await ctx.onRefreshReminders?.().catch(() => {});
       return res.item;
     }

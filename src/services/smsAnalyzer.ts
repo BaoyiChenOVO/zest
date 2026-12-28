@@ -207,6 +207,9 @@ export async function analyzePhoneEventFast(
         urgent: false,
         deepLinkUrl: travel.deepLinkUrl,
         deepLinkLabel: travel.deepLinkLabel,
+        category: 'travel',
+        actionMode: 'scene',
+        deliverToChat: true,
       }).catch(() => {});
     }
     return { handled: true, kind: 'travel', changedReminders, changedShipments };
@@ -239,6 +242,9 @@ export async function analyzePhoneEventFast(
         body: `还款日 ${dateLabel}${bill.note ? ` · ${bill.note}` : ''}，到点前会再提醒你`,
         delaySeconds: 1,
         urgent: false,
+        category: 'bill',
+        actionMode: 'scene',
+        deliverToChat: true,
       }).catch(() => {});
     }
     return { handled: true, kind: 'bill', changedReminders, changedShipments };

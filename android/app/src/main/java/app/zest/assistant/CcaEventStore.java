@@ -15,6 +15,7 @@ public final class CcaEventStore {
     private static final String KEY_HUB_FEED = "hub_feed";
     private static final String KEY_PENDING_CAPTURE = "pending_screen_capture";
     private static final String KEY_LEDGER_UNDOS = "pending_ledger_undos";
+    private static final String KEY_PENDING_OPEN_TAB = "pending_open_tab";
     private static final int MAX_ITEMS = 50;
 
     private static final Object LOCK = new Object();
@@ -133,8 +134,31 @@ public final class CcaEventStore {
         }
     }
 
-    public static void addHubFeed(Context ctx, JSONObject item) {
-        prepend(ctx, KEY_HUB_FEED, item);
+    public static boolean addHubFeed(Context ctx, JSONObject item) {
+        if (item == null) return false;
+        String newId = item.optString("id", "").trim();
+        synchronized (LOCK) {
+            SharedPreferences sp = prefs(ctx);
+            JSONArray current = readArrayLocked(sp, KEY_HUB_FEED);
+            if (!newId.isEmpty()) {
+                for (int i = 0; i < current.length(); i++) {
+                    JSONObject existing = current.optJSONObject(i);
+                    if (existing != null && newId.equals(existing.optString("id", "").trim())) {
+                        return false;
+                    }
+                }
+            }
+            JSONArray next = new JSONArray();
+            next.put(item);
+            for (int i = 0; i < current.length() && next.length() < MAX_ITEMS; i++) {
+                JSONObject existing = current.optJSONObject(i);
+                if (existing != null) {
+                    next.put(existing);
+                }
+            }
+            sp.edit().putString(KEY_HUB_FEED, next.toString()).apply();
+            return true;
+        }
     }
 
     public static JSONArray getHubFeed(Context ctx) {
@@ -185,6 +209,34 @@ public final class CcaEventStore {
             JSONArray items = readArrayLocked(sp, KEY_LEDGER_UNDOS);
             sp.edit().putString(KEY_LEDGER_UNDOS, "[]").apply();
             return items;
+        }
+    }
+
+    public static void setPendingOpenTab(Context ctx, String tab, String reminderId) {
+        if (tab == null || tab.trim().isEmpty()) return;
+        JSONObject obj = new JSONObject();
+        try {
+            obj.put("tab", tab.trim());
+            if (reminderId != null && !reminderId.trim().isEmpty()) {
+                obj.put("reminderId", reminderId.trim());
+            }
+        } catch (JSONException ignored) {}
+        synchronized (LOCK) {
+            prefs(ctx).edit().putString(KEY_PENDING_OPEN_TAB, obj.toString()).apply();
+        }
+    }
+
+    public static JSONObject consumePendingOpenTab(Context ctx) {
+        synchronized (LOCK) {
+            SharedPreferences sp = prefs(ctx);
+            String raw = sp.getString(KEY_PENDING_OPEN_TAB, "");
+            if (raw == null || raw.isEmpty()) return null;
+            sp.edit().remove(KEY_PENDING_OPEN_TAB).apply();
+            try {
+                return new JSONObject(raw);
+            } catch (JSONException e) {
+                return null;
+            }
         }
     }
 }

@@ -2,6 +2,7 @@ import { ccaBridge, isNativeAndroid } from '../bridge/ccaBridge';
 import { ZEST_VOICE_SKILL_PROMPT } from '../data/personaSkill';
 import { normalizeChatCompletionsUrl, resolveActiveChatLlm } from '../data/providers';
 import { runAgentHarness, type HarnessToolCall, type HarnessTurnResult } from '../agent/harness';
+import { normalizeLlmConversationRoles } from './proactiveDelivery';
 import { isWeChatEvent, aggregateActivePickups } from './actions';
 import { type BuiltinToolExecContext } from './builtinTools';
 import { buildMemoryPromptSection, loadMemoryStore } from './memoryEngine';
@@ -57,6 +58,7 @@ export interface StreamCallbacks {
   onFoldInterimToThinking?: (interimText: string) => void;
   onReplaceContent?: (newContent: string) => void;
   onTruncated?: () => void;
+  onProposeCard?: (action: CcaAction) => void;
   onConfirmTool?: (confirm: Omit<PendingMcpConfirm, 'resolve'>) => Promise<ToolConfirmDecision>;
   onDone: () => void;
   onError: (message: string) => void;
@@ -117,11 +119,12 @@ function buildSystemPrompt(settings: CcaSettings, liveContext?: LivePhoneContext
     '  `{"type":"plugin_save","id":"english-slug","name":"插件名","description":"简介","icon":"🍊","placement":"page","permissions":["notify"],"html":"<style>...</style><div>...</div><script>...</script>"}`',
     '- 删除插件兜底: `{"type":"plugin_delete","id":"english-slug"}`',
     '',
-    '【操作与创建审批卡片（Claw 风格确认）】',
-    '- 以下所有创建与真机动作都会自动弹出带「同意 / 拒绝」按钮（且支持卡片内直接选平台、改参数）的 Claw 风格交互式审批卡片，用户点击同意后才会真正执行：',
+    '【直接发操作卡片（零废话、零追问、零弹窗）】',
+    '- 以下所有创建与真机动作，调用工具后系统会**直接在回复下方生成紧凑的可点击内联卡片**（不会弹窗打断用户，也不会自动执行，用户点一下卡片按钮才会生效）：',
     '  - 闹钟/日常与本地记录：`zest_alarm_set`、`zest_timer_set`、`zest_reminder_upsert`、`zest_agenda_publish`、`zest_calendar_create`、`zest_plan_upsert`、`zest_notify_schedule`、`zest_pickup_add`、`zest_ledger_add`、`zest_proactive_update`、`zest_proactive_tune`',
     '  - 真机动作与出行：`zest_ride_hail`（打车）、`zest_phone_order`（代点单）、`zest_phone_task`（AI 代操作）、`zest_amap_route`（高德导航）、`zest_deeplink`（拉起应用）、`zest_media_control`（音乐控制）',
-    '- **直接调用对应工具即可弹出审批卡片（若当前模型不支持函数调用，才退回到输出 `cca-action` 代码块），绝不要对用户说“没有审批卡片”，也不要先用纯文字模拟确认模板让用户回复。** 若用户在卡片中点击拒绝，尊重用户决定并简短回应，不要重复调用。',
+    '- **直接调用对应工具发卡片（若当前模型不支持函数调用，直接输出 `cca-action` 代码块）！严禁先文字反问「可以吗？」「要不要设？」「你回一句『设』我再做」。** 缺少细节时直接按常识补默认值（例如「五点的闹钟」默认今天 17:00、一次性、标签「五点」）。',
+    '- 工具返回「已生成内联操作卡片」后，只用 1~2 句轻松口语告诉用户点下方卡片即可，**绝不要说「已设好」或「已取消」**。',
     '',
     '【内置工具（优先调用！查/改/删全部本地模块）】',
     '- 你拥有完整的本地读写工具：',
@@ -503,7 +506,7 @@ function buildConversationMessages(
     .slice(-maxMsgs);
   const lastUserText = [...recent].reverse().find((m) => m.role === 'user')?.content || '';
 
-  const out: Array<Record<string, unknown>> = [
+  const out: Array<{ role: string; content: unknown; proactive?: boolean }> = [
     { role: 'system', content: buildSystemPrompt(settings, liveContext, lastUserText) },
   ];
   const dynamicCtx = buildDynamicContext(liveContext);
@@ -541,12 +544,12 @@ function buildConversationMessages(
         const url = att.dataUrl || att.previewUrl;
         if (url) parts.push({ type: 'image_url', image_url: { url } });
       }
-      out.push({ role: m.role, content: parts });
+      out.push({ role: m.role, content: parts, proactive: m.proactive });
     } else {
-      out.push({ role: m.role, content: text });
+      out.push({ role: m.role, content: text, proactive: m.proactive });
     }
   }
-  return out;
+  return normalizeLlmConversationRoles(out);
 }
 
 export async function testLlmConnection(cfg: LlmRuntimeConfig): Promise<{ ok: boolean; message: string }> {

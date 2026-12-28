@@ -460,11 +460,13 @@ export async function runHabitMiningIfDue(
         .scheduleNotification({
           id: notifId,
           title: `发现一个习惯：${h.title}`,
-          body: `你最近经常在${repeatLabelZh(h.repeat)} ${h.time} 左右「${h.title}」，要不要以后自动提醒你？`,
+          body: `你最近经常在${repeatLabelZh(h.repeat)} ${h.time} 左右「${h.title}」，要不要以后自动提前 ${h.leadMinutes} 分钟提醒你？`,
           delaySeconds: 0,
           urgent: false,
           reminderId: h.id,
           actionMode: 'habit',
+          category: 'habit',
+          deliverToChat: false,
         })
         .catch(() => {});
       h.askedNotifAt = now;

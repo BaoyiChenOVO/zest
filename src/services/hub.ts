@@ -1234,6 +1234,9 @@ export async function refreshShipments(_settings: HubConn): Promise<{ ok: boolea
         body: next[i].latestTrace || next[i].trackingNo,
         delaySeconds: 1,
         urgent: false,
+        category: 'parcel',
+        actionMode: 'scene',
+        deliverToChat: true,
       }).catch(() => {});
     }
   }

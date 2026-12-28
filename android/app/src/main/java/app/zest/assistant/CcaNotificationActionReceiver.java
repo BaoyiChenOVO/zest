@@ -99,10 +99,13 @@ public class CcaNotificationActionReceiver extends BroadcastReceiver {
         fire.putExtra(CcaNotificationReceiver.EXTRA_DEEPLINK_LABEL, src.getStringExtra(CcaNotificationReceiver.EXTRA_DEEPLINK_LABEL));
         fire.putExtra(CcaNotificationReceiver.EXTRA_REMINDER_ID, src.getStringExtra(CcaNotificationReceiver.EXTRA_REMINDER_ID));
         fire.putExtra(CcaNotificationReceiver.EXTRA_ACTION_MODE, src.getStringExtra(CcaNotificationReceiver.EXTRA_ACTION_MODE));
+        fire.putExtra(CcaNotificationReceiver.EXTRA_CATEGORY, src.getStringExtra(CcaNotificationReceiver.EXTRA_CATEGORY));
+        fire.putExtra(CcaNotificationReceiver.EXTRA_DELIVER_TO_CHAT, true);
+        long triggerAt = System.currentTimeMillis() + 10 * 60_000L;
+        fire.putExtra(CcaNotificationReceiver.EXTRA_FEED_ID, "snooze-" + id + "-" + (triggerAt / 60_000L));
 
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         PendingIntent pi = PendingIntent.getBroadcast(context, id * 10 + 9, fire, flags);
-        long triggerAt = System.currentTimeMillis() + 10 * 60_000L;
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {

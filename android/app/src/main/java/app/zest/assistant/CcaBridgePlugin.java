@@ -185,6 +185,16 @@ public class CcaBridgePlugin extends Plugin {
         }
     }
 
+    public static void emitOpenTab(String tab, String reminderId) {
+        CcaBridgePlugin plugin = INSTANCE.get();
+        if (plugin != null) {
+            JSObject data = new JSObject();
+            data.put("tab", tab != null ? tab : "home");
+            if (reminderId != null && !reminderId.isEmpty()) data.put("reminderId", reminderId);
+            plugin.notifyListeners("openTab", data, true);
+        }
+    }
+
     // ------------------------------------------------------------------
     // OpenClaw Native HTTP & SSE Stream
     // ------------------------------------------------------------------
@@ -1086,10 +1096,14 @@ public class CcaBridgePlugin extends Plugin {
         String deepLinkLabel = call.getString("deepLinkLabel", "");
         String reminderId = call.getString("reminderId", "");
         String actionMode = call.getString("actionMode", "reminder");
+        String category = call.getString("category", "");
+        boolean deliverToChat = !Boolean.FALSE.equals(call.getBoolean("deliverToChat", true));
+        String feedId = call.getString("feedId", "");
 
         Context ctx = getContext();
         long fireAt = CcaNotificationReceiver.schedule(
-            ctx, id, title, body, delaySeconds, urgent, deepLinkUrl, deepLinkLabel, reminderId, actionMode
+            ctx, id, title, body, delaySeconds, urgent, deepLinkUrl, deepLinkLabel,
+            reminderId, actionMode, category, deliverToChat, feedId
         );
 
         JSObject ret = new JSObject();
@@ -1139,6 +1153,18 @@ public class CcaBridgePlugin extends Plugin {
     public void consumeNotificationActions(PluginCall call) {
         JSObject ret = new JSObject();
         ret.put("items", toJSArray(CcaEventStore.consumeNotificationActions(getContext())));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void consumePendingOpenTab(PluginCall call) {
+        JSONObject item = CcaEventStore.consumePendingOpenTab(getContext());
+        JSObject ret = new JSObject();
+        if (item != null) {
+            ret.put("tab", item.optString("tab", ""));
+            String remId = item.optString("reminderId", "");
+            if (!remId.isEmpty()) ret.put("reminderId", remId);
+        }
         call.resolve(ret);
     }
 

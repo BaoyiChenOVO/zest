@@ -16,6 +16,8 @@ import type {
   PermissionsStatus,
   PhoneAgentStatusEvent,
   PhoneLocation,
+  ProactiveActionMode,
+  ProactiveCategory,
   ScreenCaptureItem,
   SharedItem,
   StartPhoneAgentOptions,
@@ -39,7 +41,10 @@ export interface ScheduleNotificationOptions {
   deepLinkUrl?: string;
   deepLinkLabel?: string;
   reminderId?: string;
-  actionMode?: 'reminder' | 'habit' | 'phase_check';
+  actionMode?: ProactiveActionMode;
+  category?: ProactiveCategory;
+  deliverToChat?: boolean;
+  feedId?: string;
 }
 
 export interface CreateCalendarOptions {
@@ -178,6 +183,7 @@ export interface CcaBridgePlugin {
     usedFallback?: boolean;
   }>;
   consumeNotificationActions(): Promise<{ items: NotificationActionLog[] }>;
+  consumePendingOpenTab?(): Promise<{ tab?: string | null; reminderId?: string | null }>;
 
   getRecentSms(options: { limit: number }): Promise<{ items: CapturedEvent[] }>;
   getCapturedEvents(): Promise<{ items: CapturedEvent[] }>;
@@ -284,6 +290,10 @@ export interface CcaBridgePlugin {
     eventName: 'ledgerChanged',
     listener: (data: { action: string; entryId?: string }) => void
   ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'openTab',
+    listener: (data: { tab: string; reminderId?: string }) => void
+  ): Promise<PluginListenerHandle>;
   hapticFeedback?(options?: { style?: 'light' | 'medium' | 'heavy' }): Promise<{ ok: boolean }>;
   copyToClipboard?(options: { text: string }): Promise<{ ok: boolean }>;
 }
@@ -362,6 +372,42 @@ const NativeCcaBridge = registerPlugin<CcaBridgePlugin>('CcaBridge');
 const noopHandle: PluginListenerHandle = {
   remove: async () => {},
 };
+
+const webListeners = new Map<string, Set<(data: unknown) => void>>();
+
+function emitWebEvent(eventName: string, data: unknown) {
+  const set = webListeners.get(eventName);
+  if (!set) return;
+  for (const listener of Array.from(set)) {
+    try {
+      listener(data);
+    } catch {}
+  }
+}
+
+function mapSceneCategory(scene: string): ProactiveCategory {
+  switch (scene) {
+    case 'morning_weather':
+    case 'rain_alert':
+      return 'weather';
+    case 'departure_check':
+      return 'travel';
+    case 'bedtime':
+      return 'sleep';
+    case 'lunch':
+    case 'hydration':
+      return 'health';
+    case 'parcel_followup':
+      return 'parcel';
+    case 'anniversary':
+      return 'habit';
+    case 'briefing_morning':
+    case 'briefing_evening':
+      return 'briefing';
+    default:
+      return 'general';
+  }
+}
 
 function wgs84ToGcj02Web(lng: number, lat: number): [number, number] {
   if (lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271) {
@@ -544,11 +590,34 @@ export const ccaBridge: CcaBridgePlugin = isNativeAndroid
       async openExactAlarmSettings() {},
       async openAppSettings() {},
       async scheduleNotification(options) {
-        const fireAt = Date.now() + Math.max(0, options.delaySeconds) * 1000;
-        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-          window.setTimeout(() => {
-            new Notification(options.title, { body: options.body });
-          }, Math.min(options.delaySeconds * 1000, 60_000));
+        const delayMs = Math.max(0, options.delaySeconds) * 1000;
+        const fireAt = Date.now() + delayMs;
+        const fire = () => {
+          const nowTs = Date.now();
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            try {
+              new Notification(options.title, { body: options.body });
+            } catch {}
+          }
+          if (options.deliverToChat !== false) {
+            const item: HubFeedItem = {
+              id: options.feedId || `web-notif-${options.id}-${Math.floor(nowTs / 60_000)}`,
+              title: options.title,
+              body: options.body,
+              category: options.category || (options.actionMode === 'habit' ? 'habit' : 'schedule'),
+              deliverAt: fireAt,
+              receivedAt: nowTs,
+              ...(options.deepLinkUrl ? { deepLinkUrl: options.deepLinkUrl } : {}),
+              ...(options.deepLinkLabel ? { deepLinkLabel: options.deepLinkLabel } : {}),
+              ...(options.reminderId ? { reminderId: options.reminderId } : {}),
+              actionMode: options.actionMode || 'reminder',
+              urgent: options.urgent,
+            };
+            emitWebEvent('hubInbox', item);
+          }
+        };
+        if (delayMs <= 24 * 3600_000) {
+          window.setTimeout(fire, delayMs === 0 ? 0 : delayMs);
         }
         return { scheduled: true, id: options.id, fireAt };
       },
@@ -577,6 +646,9 @@ export const ccaBridge: CcaBridgePlugin = isNativeAndroid
       },
       async consumeNotificationActions() {
         return { items: [] };
+      },
+      async consumePendingOpenTab() {
+        return { tab: null, reminderId: null };
       },
       async getRecentSms() {
         return { items: [] };
@@ -640,8 +712,18 @@ export const ccaBridge: CcaBridgePlugin = isNativeAndroid
       async setTimer() {
         return { ok: true };
       },
-      async addListener() {
-        return noopHandle;
+      async addListener(eventName: string, listener: (data: any) => void) {
+        let set = webListeners.get(eventName);
+        if (!set) {
+          set = new Set();
+          webListeners.set(eventName, set);
+        }
+        set.add(listener);
+        return {
+          remove: async () => {
+            webListeners.get(eventName)?.delete(listener);
+          },
+        };
       },
       async nativeHttpRequest(options) {
         const tc = createTimeoutController(options.timeoutMs || 15_000);
@@ -677,7 +759,19 @@ export const ccaBridge: CcaBridgePlugin = isNativeAndroid
         return { ok: true };
       },
       async triggerProactiveScene(options) {
-        return { ok: true, triggered: true, message: `浏览器预览模式已模拟触发：${options.scene}` };
+        const nowTs = Date.now();
+        const message = `浏览器预览模式已模拟触发：${options.scene}`;
+        const item: HubFeedItem = {
+          id: `web-scene-${options.scene}-${nowTs}`,
+          title: `主动提醒预览 · ${options.scene}`,
+          body: message,
+          category: mapSceneCategory(options.scene),
+          deliverAt: nowTs,
+          receivedAt: nowTs,
+          actionMode: 'scene',
+        };
+        emitWebEvent('hubInbox', item);
+        return { ok: true, triggered: true, message };
       },
       async isIgnoringBatteryOptimizations() {
         return { ignoring: true };

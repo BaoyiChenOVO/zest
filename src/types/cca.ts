@@ -749,6 +749,17 @@ export interface ChatReplyQuote {
   excerpt: string;
 }
 
+export type ProactiveActionMode = 'reminder' | 'habit' | 'phase_check' | 'scene';
+
+export type ProactiveResolvedAction =
+  | 'done'
+  | 'snooze'
+  | 'mute'
+  | 'habit_accept'
+  | 'habit_reject'
+  | 'phase_done'
+  | 'phase_delay';
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -767,6 +778,10 @@ export interface ChatMessage {
   truncated?: boolean;
   proactive?: boolean;
   proactiveCategory?: ProactiveCategory;
+  proactiveTitle?: string;
+  proactiveReminderId?: string;
+  proactiveActionMode?: ProactiveActionMode;
+  proactiveResolvedAction?: ProactiveResolvedAction;
   attachments?: ChatAttachment[];
   links?: ResolvedLinkPreview[];
   actions?: CcaAction[];
@@ -974,6 +989,9 @@ export interface HubFeedItem {
   category?: ProactiveCategory;
   deepLinkUrl?: string;
   deepLinkLabel?: string;
+  reminderId?: string;
+  actionMode?: ProactiveActionMode;
+  urgent?: boolean;
 }
 
 export interface CcaTaskStep {

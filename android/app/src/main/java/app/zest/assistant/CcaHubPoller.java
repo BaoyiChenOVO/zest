@@ -487,7 +487,8 @@ public class CcaHubPoller extends BroadcastReceiver {
                 }
                 if (!handledAsBigCode) {
                     CcaNotificationReceiver.schedule(
-                        ctx, notifId, title, body, delaySeconds, urgent, deepLinkUrl, deepLinkLabel
+                        ctx, notifId, title, body, delaySeconds, urgent, deepLinkUrl, deepLinkLabel,
+                        "", "reminder", category, false, id
                     );
                 }
 
@@ -638,7 +639,8 @@ public class CcaHubPoller extends BroadcastReceiver {
                 String body = "还有 " + diffMin + " 分钟就要「" + title + "」啦" + locPart + "，提前准备一下～";
                 int notifId = 3_000_000 + (Math.abs(id.hashCode()) % 800_000);
                 CcaNotificationReceiver.showNotification(
-                    ctx, notifId, "快开始了：" + title, body, diffMin <= 15, "", ""
+                    ctx, notifId, "快开始了：" + title, body, diffMin <= 15, "", "",
+                    id, "reminder", "schedule", true, "cal-" + id
                 );
                 reminded.add(id);
                 dirty = true;

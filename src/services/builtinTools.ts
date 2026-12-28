@@ -346,7 +346,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_REMINDER_UPSERT_TOOL,
       '近期惦记',
       'local-reminders',
-      '新建或原地修改「近期惦记」提醒。修改已有提醒时间/内容时必须传 id 或 matchTitle，会直接原地更新并同步手机原生闹钟，不会产生重复条！调用后会自动弹出审批确认卡片，经用户点击同意后再保存并同步手机原生闹钟。',
+      '新建或原地修改「近期惦记」提醒。修改已有提醒时间/内容时必须传 id 或 matchTitle。调用后会直接在对话下方生成可点击卡片，用户点卡片按钮后保存并同步手机原生闹钟（不要文字反问确认）。',
       {
         type: 'object',
         properties: {
@@ -406,7 +406,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_PLAN_UPSERT_TOOL,
       '近期计划',
       'local-plans',
-      '弹出审批确认卡片，经用户同意后新增或按 id/matchTitle 原地修改「近期计划」。',
+      '在对话下方生成可点击卡片，用户点击后新增或按 id/matchTitle 原地修改「近期计划」。',
       {
         type: 'object',
         properties: {
@@ -458,7 +458,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_PICKUP_ADD_TOOL,
       '快递取件',
       'local-pickups',
-      '弹出审批确认卡片，经用户同意后添加一条取件码、取餐码或快递运单到「取件/取餐/快递」。',
+      '在对话下方生成可点击卡片，用户点击后添加一条取件码、取餐码或快递运单到「取件/取餐/快递」。',
       {
         type: 'object',
         properties: {
@@ -503,7 +503,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_CALENDAR_CREATE_TOOL,
       '系统日历',
       'local-calendar',
-      '弹出审批确认卡片，经用户点击「同意写入」后在手机系统日历中写入一条日程。',
+      '在对话下方生成可点击卡片，用户点击后在手机系统日历中写入一条日程。',
       {
         type: 'object',
         properties: {
@@ -520,7 +520,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_ALARM_SET_TOOL,
       '系统闹钟',
       'local-alarm',
-      '弹出审批确认卡片，经用户点击「同意创建」后在手机上创建一个系统闹钟。',
+      '立即在对话下方生成「系统闹钟」可点击卡片（不弹窗、不反问、不自动执行），用户点一下卡片按钮即可创建系统闹钟。',
       {
         type: 'object',
         properties: {
@@ -536,7 +536,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_TIMER_SET_TOOL,
       '系统倒计时',
       'local-timer',
-      '弹出审批确认卡片，经用户点击「同意开始」后启动系统倒计时。',
+      '立即在对话下方生成「系统倒计时」可点击卡片，用户点击后启动系统倒计时。',
       {
         type: 'object',
         properties: {
@@ -550,7 +550,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_NOTIFY_SCHEDULE_TOOL,
       '锁屏提醒',
       'local-notify',
-      '弹出审批确认卡片，经用户同意后发送一条立即或延迟锁屏通知提醒。',
+      '立即在对话下方生成「锁屏提醒」可点击卡片，用户点击后发送或预约锁屏通知提醒。',
       {
         type: 'object',
         properties: {
@@ -567,7 +567,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_RIDE_HAIL_TOOL,
       '打车出行',
       'local-ride-hail',
-      '弹出 Claw 风格审批确认卡片（可选滴滴/高德/美团/T3/曹操/微信滴滴，支持 AI 代叫车或直接拉起），经用户点击同意后再执行，呼叫前交回用户确认。',
+      '立即在对话下方生成紧凑「打车出行」内联卡片（可选滴滴/高德/美团/T3/曹操/微信滴滴，支持 AI 代叫车或直接拉起），用户点一下卡片按钮即可开始，呼叫前交回用户确认。',
       {
         type: 'object',
         properties: {
@@ -592,7 +592,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_PHONE_ORDER_TOOL,
       'AI 代点单',
       'local-phone-order',
-      '弹出 Claw 风格审批确认卡片（可选淘宝闪购/美团/美团外卖/饿了么/品牌App/微信小程序），经用户点击同意后开始无障碍代点单，结算页交回用户付款。',
+      '立即在对话下方生成紧凑「AI 代点单」内联卡片（可选淘宝闪购/美团/美团外卖/饿了么/品牌App/微信小程序），用户点一下卡片按钮即可开始无障碍代点单，结算页交回用户付款。',
       {
         type: 'object',
         properties: {
@@ -618,7 +618,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_PHONE_TASK_TOOL,
       'AI 代操作',
       'local-phone-task',
-      '弹出 Claw 风格审批确认卡片（购票/买药/订酒店/购物等通用手机代操作），经用户点击同意后启动，关键确认与付款前交回用户。',
+      '立即在对话下方生成紧凑「AI 代操作」内联卡片（购票/买药/订酒店/购物等），用户点一下卡片按钮即可启动，关键确认与付款前交回用户。',
       {
         type: 'object',
         properties: {
@@ -638,7 +638,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_AMAP_ROUTE_TOOL,
       '高德导航',
       'local-amap-route',
-      '弹出 Claw 风格审批确认卡片（可选驾车/公交地铁/步行/骑行），经用户点击同意后拉起高德地图导航。',
+      '立即在对话下方生成紧凑「高德导航」内联卡片（可选驾车/公交地铁/步行/骑行），用户点击后拉起高德地图导航。',
       {
         type: 'object',
         properties: {
@@ -659,7 +659,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_DEEPLINK_TOOL,
       '拉起应用',
       'local-deeplink',
-      '弹出 Claw 风格审批确认卡片，经用户点击同意后打开目标 App 或网页兜底链接。',
+      '立即在对话下方生成紧凑「拉起应用」内联卡片，用户点击后打开目标 App 或网页兜底链接。',
       {
         type: 'object',
         properties: {
@@ -674,7 +674,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_MEDIA_CONTROL_TOOL,
       '音乐控制',
       'local-media-control',
-      '弹出 Claw 风格审批确认卡片，经用户点击同意后执行网易云音乐搜索或播放控制。',
+      '立即在对话下方生成紧凑「音乐控制」内联卡片，用户点击后执行网易云音乐搜索或播放控制。',
       {
         type: 'object',
         properties: {
@@ -711,7 +711,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_LEDGER_ADD_TOOL,
       '本地账本',
       'local-ledger',
-      '弹出审批确认卡片，经用户同意后在本地账本记一笔支出或收入。',
+      '在对话下方生成可点击「记账」卡片，用户点击后在本地账本记一笔支出或收入。',
       {
         type: 'object',
         properties: {
@@ -748,7 +748,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_PROACTIVE_UPDATE_TOOL,
       '主动关怀',
       'local-proactive',
-      '弹出审批确认卡片，经用户同意后更新主动关怀与早晚简报设置（只传需要改的字段）。',
+      '在对话下方生成可点击「应用」卡片，用户点击后更新主动关怀与早晚简报设置（只传需要改的字段）。',
       {
         type: 'object',
         properties: {
@@ -794,7 +794,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_AGENDA_PUBLISH_TOOL,
       '今日安排总表',
       'local-agenda',
-      '把用户聊到的明确时间安排/一日编排写入统一「今日安排」总表，并立即自动排好提前锁屏提醒。也支持按标题移除或清空聊天来源的安排。publish 时会自动弹出审批确认卡片，经用户点击「同意创建」后再写入总表并排期提醒。',
+      '把用户聊到的明确时间安排/一日编排写入统一「今日安排」总表，并立即自动排好提前锁屏提醒。也支持按标题移除或清空聊天来源的安排。publish 时会在对话下方生成可点击卡片，用户点击后写入总表并排期提醒。',
       {
         type: 'object',
         properties: {
@@ -826,7 +826,7 @@ export function getEnabledBuiltinTools(connectors: CloudConnectorItem[]): McpToo
       BUILTIN_PROACTIVE_TUNE_TOOL,
       '主动提醒策略',
       'local-proactive',
-      '用自然语言调整主动自动提醒策略：开关、每小时/每天上限、合并窗口、默认/出门提前量、静音某类关键词、取消静音、LLM 文案开关、免打扰时段。调用后会自动弹出审批确认卡片，经用户同意后应用并立即重排。',
+      '用自然语言调整主动自动提醒策略：开关、每小时/每天上限、合并窗口、默认/出门提前量、静音某类关键词、取消静音、LLM 文案开关、免打扰时段。调用后会在对话下方生成可点击卡片，用户点击后应用并立即重排。',
       {
         type: 'object',
         properties: {
@@ -1197,16 +1197,6 @@ export async function executeBuiltinTool(
       note: typeof args.note === 'string' ? args.note : undefined,
       urgent: typeof args.urgent === 'boolean' ? args.urgent : false,
     });
-    const now = Date.now();
-    if (dueMs > now + 5_000 && dueMs - now <= 7 * 24 * 3600_000) {
-      await ccaBridge.scheduleNotification?.({
-        id: 4_000_000 + Math.floor(Math.random() * 500_000),
-        title: `提醒：${res.item.title}`,
-        body: res.item.note || `记得处理「${res.item.title}」～`,
-        delaySeconds: Math.round((dueMs - now) / 1000),
-        urgent: Boolean(res.item.urgent),
-      }).catch(() => {});
-    }
     ctx.onRemindersChanged?.();
     return {
       ok: true,
@@ -1420,6 +1410,9 @@ export async function executeBuiltinTool(
       body,
       delaySeconds: Math.round(delayMinutes * 60),
       urgent: Boolean(args.urgent),
+      category: 'schedule',
+      actionMode: 'reminder',
+      deliverToChat: true,
     });
     return { ok: true, text: delayMinutes > 0 ? `已预约 ${delayMinutes} 分钟后锁屏提醒：${title}` : `已发送锁屏提醒：${title}` };
   }

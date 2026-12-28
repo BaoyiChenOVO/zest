@@ -32,6 +32,9 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
     public static final String EXTRA_DEEPLINK_LABEL = "deepLinkLabel";
     public static final String EXTRA_REMINDER_ID = "reminderId";
     public static final String EXTRA_ACTION_MODE = "actionMode";
+    public static final String EXTRA_CATEGORY = "category";
+    public static final String EXTRA_DELIVER_TO_CHAT = "deliverToChat";
+    public static final String EXTRA_FEED_ID = "feedId";
 
     public static void ensureChannels(Context ctx) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
@@ -236,6 +239,52 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
         nm.notify(id, builder.build());
     }
 
+    public static void emitProactiveChatFeed(
+        Context ctx,
+        String feedId,
+        String category,
+        String title,
+        String body,
+        boolean urgent,
+        String deepLinkUrl,
+        String deepLinkLabel,
+        String reminderId,
+        String actionMode
+    ) {
+        try {
+            long now = System.currentTimeMillis();
+            String safeTitle = title != null && !title.isEmpty() ? title : "Zest 提醒";
+            String safeBody = body != null ? body : "";
+            String safeRemId = reminderId != null ? reminderId.trim() : "";
+            String safeMode = (actionMode != null && !actionMode.trim().isEmpty()) ? actionMode.trim() : "reminder";
+            String safeCategory = (category != null && !category.trim().isEmpty())
+                ? category.trim()
+                : ("habit".equals(safeMode) ? "habit" : "schedule");
+            String resolvedId = (feedId != null && !feedId.trim().isEmpty())
+                ? feedId.trim()
+                : (!safeRemId.isEmpty()
+                    ? "rem-" + safeRemId + "-" + (now / 60_000L)
+                    : "notif-" + Math.abs((safeTitle + "|" + safeBody).hashCode()) + "-" + (now / 60_000L));
+
+            org.json.JSONObject ev = new org.json.JSONObject();
+            ev.put("id", resolvedId);
+            ev.put("title", safeTitle);
+            ev.put("body", safeBody);
+            ev.put("category", safeCategory);
+            ev.put("deliverAt", now);
+            ev.put("receivedAt", now);
+            ev.put("urgent", urgent);
+            ev.put("actionMode", safeMode);
+            if (!safeRemId.isEmpty()) ev.put("reminderId", safeRemId);
+            if (deepLinkUrl != null && !deepLinkUrl.trim().isEmpty()) ev.put("deepLinkUrl", deepLinkUrl.trim());
+            if (deepLinkLabel != null && !deepLinkLabel.trim().isEmpty()) ev.put("deepLinkLabel", deepLinkLabel.trim());
+
+            if (CcaEventStore.addHubFeed(ctx, ev)) {
+                CcaBridgePlugin.emitHubInbox(ev);
+            }
+        } catch (Exception ignored) {}
+    }
+
     public static void showNotification(
         Context ctx,
         int id,
@@ -245,7 +294,7 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
         String deepLinkUrl,
         String deepLinkLabel
     ) {
-        showNotification(ctx, id, title, body, urgent, deepLinkUrl, deepLinkLabel, "", "reminder");
+        showNotification(ctx, id, title, body, urgent, deepLinkUrl, deepLinkLabel, "", "reminder", "", true, "");
     }
 
     public static void showNotification(
@@ -259,32 +308,56 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
         String reminderId,
         String actionMode
     ) {
+        showNotification(ctx, id, title, body, urgent, deepLinkUrl, deepLinkLabel, reminderId, actionMode, "", true, "");
+    }
+
+    public static void showNotification(
+        Context ctx,
+        int id,
+        String title,
+        String body,
+        boolean urgent,
+        String deepLinkUrl,
+        String deepLinkLabel,
+        String reminderId,
+        String actionMode,
+        String category,
+        boolean deliverToChat,
+        String feedId
+    ) {
         ensureChannels(ctx);
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
 
+        String safeTitle = title != null && !title.isEmpty() ? title : "Zest 提醒";
+        String safeBody = body != null ? body : "";
         String safeReminderId = reminderId != null ? reminderId : "";
         String safeMode = (actionMode != null && !actionMode.trim().isEmpty()) ? actionMode.trim() : "reminder";
+        String safeCategory = (category != null && !category.trim().isEmpty()) ? category.trim() : "";
         String channelId = urgent ? CHANNEL_URGENT : CHANNEL_DEFAULT;
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
 
         Intent openAppIntent = new Intent(ctx, MainActivity.class);
         openAppIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        openAppIntent.putExtra("zest_open_tab", "home");
+        if (!safeReminderId.isEmpty()) {
+            openAppIntent.putExtra("zest_reminder_id", safeReminderId);
+        }
         PendingIntent contentPi = PendingIntent.getActivity(ctx, id * 10 + 1, openAppIntent, flags);
 
         Intent dismissIntent = new Intent(ctx, CcaNotificationActionReceiver.class);
         dismissIntent.setAction(CcaNotificationActionReceiver.ACTION_DISMISS);
         dismissIntent.putExtra(EXTRA_ID, id);
-        dismissIntent.putExtra(EXTRA_TITLE, title);
+        dismissIntent.putExtra(EXTRA_TITLE, safeTitle);
         dismissIntent.putExtra(EXTRA_REMINDER_ID, safeReminderId);
         dismissIntent.putExtra(EXTRA_ACTION_MODE, safeMode);
         PendingIntent dismissPi = PendingIntent.getBroadcast(ctx, id * 10 + 6, dismissIntent, flags);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, channelId)
             .setSmallIcon(R.drawable.ic_cca_notify)
-            .setContentTitle(title != null && !title.isEmpty() ? title : "Zest 提醒")
-            .setContentText(body != null ? body : "")
-            .setStyle(new NotificationCompat.BigTextStyle().bigText(body != null ? body : ""))
+            .setContentTitle(safeTitle)
+            .setContentText(safeBody)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(urgent ? NotificationCompat.PRIORITY_MAX : NotificationCompat.PRIORITY_HIGH)
             .setCategory(urgent ? NotificationCompat.CATEGORY_ALARM : NotificationCompat.CATEGORY_REMINDER)
@@ -349,6 +422,7 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
             snoozeIntent.putExtra(EXTRA_DEEPLINK_LABEL, deepLinkLabel);
             snoozeIntent.putExtra(EXTRA_REMINDER_ID, safeReminderId);
             snoozeIntent.putExtra(EXTRA_ACTION_MODE, safeMode);
+            snoozeIntent.putExtra(EXTRA_CATEGORY, safeCategory);
             PendingIntent snoozePi = PendingIntent.getBroadcast(ctx, id * 10 + 3, snoozeIntent, flags);
 
             builder.addAction(0, "完成", donePi)
@@ -379,6 +453,20 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
         }
 
         nm.notify(id, builder.build());
+        if (deliverToChat) {
+            emitProactiveChatFeed(
+                ctx,
+                feedId,
+                safeCategory,
+                safeTitle,
+                safeBody,
+                urgent,
+                deepLinkUrl,
+                deepLinkLabel,
+                safeReminderId,
+                safeMode
+            );
+        }
     }
 
     public static long schedule(
@@ -391,7 +479,7 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
         String deepLinkUrl,
         String deepLinkLabel
     ) {
-        return schedule(ctx, id, title, body, delaySeconds, urgent, deepLinkUrl, deepLinkLabel, "", "reminder");
+        return schedule(ctx, id, title, body, delaySeconds, urgent, deepLinkUrl, deepLinkLabel, "", "reminder", "", true, "");
     }
 
     public static long schedule(
@@ -406,9 +494,27 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
         String reminderId,
         String actionMode
     ) {
+        return schedule(ctx, id, title, body, delaySeconds, urgent, deepLinkUrl, deepLinkLabel, reminderId, actionMode, "", true, "");
+    }
+
+    public static long schedule(
+        Context ctx,
+        int id,
+        String title,
+        String body,
+        int delaySeconds,
+        boolean urgent,
+        String deepLinkUrl,
+        String deepLinkLabel,
+        String reminderId,
+        String actionMode,
+        String category,
+        boolean deliverToChat,
+        String feedId
+    ) {
         long fireAt = System.currentTimeMillis() + Math.max(0, delaySeconds) * 1000L;
         if (delaySeconds <= 0) {
-            showNotification(ctx, id, title, body, urgent, deepLinkUrl, deepLinkLabel, reminderId, actionMode);
+            showNotification(ctx, id, title, body, urgent, deepLinkUrl, deepLinkLabel, reminderId, actionMode, category, deliverToChat, feedId);
             return fireAt;
         }
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
@@ -422,6 +528,9 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
             intent.putExtra(EXTRA_DEEPLINK_LABEL, deepLinkLabel);
             intent.putExtra(EXTRA_REMINDER_ID, reminderId != null ? reminderId : "");
             intent.putExtra(EXTRA_ACTION_MODE, actionMode != null && !actionMode.isEmpty() ? actionMode : "reminder");
+            intent.putExtra(EXTRA_CATEGORY, category != null ? category : "");
+            intent.putExtra(EXTRA_DELIVER_TO_CHAT, deliverToChat);
+            intent.putExtra(EXTRA_FEED_ID, feedId != null ? feedId : "");
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
             PendingIntent pi = PendingIntent.getBroadcast(ctx, id, intent, flags);
             try {
@@ -447,6 +556,9 @@ public class CcaNotificationReceiver extends BroadcastReceiver {
         String deepLinkLabel = intent.getStringExtra(EXTRA_DEEPLINK_LABEL);
         String reminderId = intent.getStringExtra(EXTRA_REMINDER_ID);
         String actionMode = intent.getStringExtra(EXTRA_ACTION_MODE);
-        showNotification(context, id, title, body, urgent, deepLinkUrl, deepLinkLabel, reminderId, actionMode);
+        String category = intent.getStringExtra(EXTRA_CATEGORY);
+        boolean deliverToChat = intent.getBooleanExtra(EXTRA_DELIVER_TO_CHAT, true);
+        String feedId = intent.getStringExtra(EXTRA_FEED_ID);
+        showNotification(context, id, title, body, urgent, deepLinkUrl, deepLinkLabel, reminderId, actionMode, category, deliverToChat, feedId);
     }
 }

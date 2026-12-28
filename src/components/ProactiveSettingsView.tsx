@@ -94,8 +94,8 @@ export const ProactiveSettingsView: React.FC<ProactiveSettingsViewProps> = ({
             </div>
             <div className="t-meta text-[12px] mt-0.5">
               {batteryOk
-                ? '早晚简报、出发路况与降雨提醒均由手机本机准点唤醒。'
-                : '国产系统休眠可能延迟提醒，点右侧去设为无限制更稳。'}
+                ? '提醒与早晚简报由本机准点唤醒，同时发送到锁屏通知和应用内主对话。'
+                : '国产系统休眠可能延迟提醒，点右侧去设为无限制更稳；提醒也会同步发进主对话。'}
             </div>
           </div>
           {!batteryOk && (

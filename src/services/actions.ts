@@ -429,6 +429,9 @@ export async function executeCcaAction(
         urgent: Boolean(action.urgent),
         deepLinkUrl: action.deepLinkUrl,
         deepLinkLabel: action.deepLinkLabel,
+        category: 'schedule',
+        actionMode: 'reminder',
+        deliverToChat: true,
       });
       return action.delayMinutes ? `已预约 ${action.delayMinutes} 分钟后锁屏提醒` : '已发送锁屏提醒';
     }
@@ -457,22 +460,28 @@ export async function executeCcaAction(
         }).catch(() => null);
         updated = Boolean(res?.updated);
       }
-      // Schedule a local notification fallback if within the next 7 days
-      const now = Date.now();
-      const leadMin = (action.leadMinutes && action.leadMinutes.length > 0)
-        ? action.leadMinutes[action.leadMinutes.length - 1]
-        : 15;
-      const fireAt = dueMs - leadMin * 60_000;
-      const targetAt = fireAt > now + 10_000 ? fireAt : dueMs;
-      if (targetAt > now + 5_000 && targetAt - now <= 7 * 24 * 3600_000) {
-        const delaySeconds = Math.round((targetAt - now) / 1000);
-        await ccaBridge.scheduleNotification({
-          id: 4_000_000 + Math.floor(Math.random() * 500_000),
-          title: targetAt < dueMs ? `快到点了：${action.title}` : `提醒：${action.title}`,
-          body: action.note || `记得处理「${action.title}」～`,
-          delaySeconds,
-          urgent: Boolean(action.urgent),
-        }).catch(() => {});
+      // Fallback notification only when settings are absent (otherwise upsertReminderByTitle
+      // already syncs ProactiveAlarmReceiver on Android and localStorage for Web polling).
+      if (!settings) {
+        const now = Date.now();
+        const leadMin = (action.leadMinutes && action.leadMinutes.length > 0)
+          ? action.leadMinutes[action.leadMinutes.length - 1]
+          : 15;
+        const fireAt = dueMs - leadMin * 60_000;
+        const targetAt = fireAt > now + 10_000 ? fireAt : dueMs;
+        if (targetAt > now + 5_000 && targetAt - now <= 7 * 24 * 3600_000) {
+          const delaySeconds = Math.round((targetAt - now) / 1000);
+          await ccaBridge.scheduleNotification({
+            id: 4_000_000 + Math.floor(Math.random() * 500_000),
+            title: targetAt < dueMs ? `快到点了：${action.title}` : `提醒：${action.title}`,
+            body: action.note || `记得处理「${action.title}」～`,
+            delaySeconds,
+            urgent: Boolean(action.urgent),
+            category: action.category || 'schedule',
+            actionMode: 'reminder',
+            deliverToChat: true,
+          }).catch(() => {});
+        }
       }
       return updated ? `已更新「${action.title}」提醒时间` : `已记下「${action.title}」，临近前会提醒你`;
     }
@@ -496,18 +505,6 @@ export async function executeCcaAction(
           patch
         );
         if (!res.ok) throw new Error('未找到对应的提醒记录');
-        if (patch.dueAt) {
-          const now = Date.now();
-          if (patch.dueAt > now + 5_000 && patch.dueAt - now <= 7 * 24 * 3600_000) {
-            await ccaBridge.scheduleNotification({
-              id: 4_000_000 + Math.floor(Math.random() * 500_000),
-              title: `提醒：${res.item?.title || action.title || action.matchTitle || ''}`,
-              body: res.item?.note || '到了你更新的时间啦～',
-              delaySeconds: Math.round((patch.dueAt - now) / 1000),
-              urgent: Boolean(res.item?.urgent),
-            }).catch(() => {});
-          }
-        }
         return `已更新提醒「${res.item?.title || action.title || action.matchTitle || ''}」`;
       }
       return '已更新提醒';

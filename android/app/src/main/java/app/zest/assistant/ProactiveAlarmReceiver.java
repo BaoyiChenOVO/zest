@@ -63,6 +63,7 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
     public static final String EXTRA_IS_LEAD = "is_lead";
     public static final String EXTRA_DEEPLINK_URL = "deeplink_url";
     public static final String EXTRA_DEEPLINK_LABEL = "deeplink_label";
+    public static final String EXTRA_CATEGORY = "category";
 
     private static final int REQ_MORNING = 8101;
     private static final int REQ_BEDTIME = 8102;
@@ -195,12 +196,13 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
             String note = r.optString("note", "");
             String dlUrl = r.optString("deepLinkUrl", "");
             String dlLabel = r.optString("deepLinkLabel", "");
+            String category = r.optString("category", "schedule");
             boolean urgent = r.optBoolean("urgent", false);
             String status = r.optString("status", "active");
             long dueAt = r.optLong("dueAt", 0L);
 
             // Final due alarm
-            Intent mainIntent = buildReminderIntent(ctx, id, title, note, urgent, false, dlUrl, dlLabel);
+            Intent mainIntent = buildReminderIntent(ctx, id, title, note, urgent, false, dlUrl, dlLabel, category);
             PendingIntent mainPi = PendingIntent.getBroadcast(ctx, baseReq, mainIntent, flags);
             if (!"active".equals(status) || dueAt <= now + 1000L) {
                 am.cancel(mainPi);
@@ -215,7 +217,7 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
                 int leadMin = (leads != null && k < leads.length()) ? leads.optInt(k, 0) : 0;
                 long fireAt = dueAt - leadMin * 60_000L;
                 String leadTitle = formatLeadPrefix(leadMin) + title;
-                Intent li = buildReminderIntent(ctx, id, leadTitle, note, urgent, true, dlUrl, dlLabel);
+                Intent li = buildReminderIntent(ctx, id, leadTitle, note, urgent, true, dlUrl, dlLabel, category);
                 PendingIntent lpi = PendingIntent.getBroadcast(ctx, leadReq, li, flags);
                 if (!"active".equals(status) || leadMin <= 0 || fireAt <= now + 1000L) {
                     am.cancel(lpi);
@@ -227,7 +229,7 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
     }
 
     private static Intent buildReminderIntent(
-        Context ctx, String id, String title, String body, boolean urgent, boolean isLead, String dlUrl, String dlLabel
+        Context ctx, String id, String title, String body, boolean urgent, boolean isLead, String dlUrl, String dlLabel, String category
     ) {
         Intent intent = new Intent(ctx, ProactiveAlarmReceiver.class);
         intent.setAction(ACTION_TRIGGER);
@@ -239,6 +241,7 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
         intent.putExtra(EXTRA_IS_LEAD, isLead);
         intent.putExtra(EXTRA_DEEPLINK_URL, dlUrl);
         intent.putExtra(EXTRA_DEEPLINK_LABEL, dlLabel);
+        intent.putExtra(EXTRA_CATEGORY, category != null && !category.isEmpty() ? category : "schedule");
         return intent;
     }
 
@@ -336,17 +339,25 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
             boolean isLead = intent.getBooleanExtra(EXTRA_IS_LEAD, false);
             String dlUrl = intent.getStringExtra(EXTRA_DEEPLINK_URL);
             String dlLabel = intent.getStringExtra(EXTRA_DEEPLINK_LABEL);
-            int notifId = 5_000_000 + (Math.abs((id != null ? id + (isLead ? "L" : "M") : String.valueOf(System.currentTimeMillis())).hashCode()) % 500_000);
-            String actionMode = (id != null && id.startsWith("phase-")) ? "phase_check" : "reminder";
+            String category = intent.getStringExtra(EXTRA_CATEGORY);
+            String safeId = id != null ? id : "";
+            String safeTitle = title != null && !title.isEmpty() ? title : "Zest 提醒";
+            String safeBody = body != null && !body.isEmpty() ? body : "到了你记下的时间啦～";
+            int notifId = 5_000_000 + (Math.abs((!safeId.isEmpty() ? safeId + (isLead ? "L" : "M") : String.valueOf(System.currentTimeMillis())).hashCode()) % 500_000);
+            String actionMode = safeId.startsWith("phase-") ? "phase_check" : "reminder";
+            String feedId = "rem-" + (!safeId.isEmpty() ? safeId : String.valueOf(notifId)) + (isLead ? "-lead-" : "-due-") + (System.currentTimeMillis() / 60_000L);
             CcaNotificationReceiver.showNotification(
                 appCtx, notifId,
-                title != null && !title.isEmpty() ? title : "Zest 提醒",
-                body != null && !body.isEmpty() ? body : "到了你记下的时间啦～",
+                safeTitle,
+                safeBody,
                 urgent,
                 dlUrl != null ? dlUrl : "",
                 dlLabel != null ? dlLabel : "",
-                id != null ? id : "",
-                actionMode
+                safeId,
+                actionMode,
+                category != null && !category.isEmpty() ? category : "schedule",
+                true,
+                feedId
             );
             // Auto-advance repeating reminders when the main due time fires
             if (!isLead && id != null && !id.isEmpty()) {
@@ -422,8 +433,10 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
                 String title = (w != null && w.willRain)
                     ? "出门带伞 · " + w.cityLabel
                     : (w != null ? "早安 · " + w.cityLabel + " " + w.tempRange : "早安呀");
-                CcaNotificationReceiver.showNotification(ctx, 4_100_001, title, body, false, "", "");
-                emitFeed(ctx, "weather", title, body);
+                CcaNotificationReceiver.showNotification(
+                    ctx, 4_100_001, title, body, false, "", "", "", "scene", "weather", true,
+                    "proactive-weather-" + System.currentTimeMillis()
+                );
                 // Piggyback daily anniversary scan
                 if (cfg.optBoolean("anniversaryEnabled", true)) checkAnniversaries(ctx, sp, false);
                 out.put("ok", true); out.put("triggered", true); out.put("message", body);
@@ -447,9 +460,11 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
                 if (w.rainSoon && (manual || now - lastRain >= 3L * 3600_000L) && cfg.optBoolean("rainAlertEnabled", true)) {
                     String title = "快要下雨了 · " + w.cityLabel;
                     String body = callLlmConcise(sp, "场景：突发降雨提醒。\n详情：" + w.rainDetail + "。提醒带伞或收衣服。", w.rainDetail);
-                    CcaNotificationReceiver.showNotification(ctx, 4_100_002, title, body, true, "", "");
+                    CcaNotificationReceiver.showNotification(
+                        ctx, 4_100_002, title, body, true, "", "", "", "scene", "weather", true,
+                        "proactive-rain-" + System.currentTimeMillis()
+                    );
                     sp.edit().putLong(KEY_LAST_RAIN_ALERT_AT, now).apply();
-                    emitFeed(ctx, "weather", title, body);
                     out.put("ok", true); out.put("triggered", true); out.put("message", body);
                     return out;
                 }
@@ -460,9 +475,11 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
                         : "今天昼夜温差约 " + w.swing + "°C（" + w.tempRange + "）";
                     String title = "降温温差提醒 · " + w.cityLabel;
                     String body = callLlmConcise(sp, "场景：骤降/大温差加衣提醒。\n情况：" + fact + "。", fact + "，记得多备件外套。");
-                    CcaNotificationReceiver.showNotification(ctx, 4_100_006, title, body, false, "", "");
+                    CcaNotificationReceiver.showNotification(
+                        ctx, 4_100_006, title, body, false, "", "", "", "scene", "weather", true,
+                        "proactive-cold-" + System.currentTimeMillis()
+                    );
                     sp.edit().putLong(KEY_LAST_COLD_ALERT_AT, now).apply();
-                    emitFeed(ctx, "weather", title, body);
                     out.put("ok", true); out.put("triggered", true); out.put("message", body);
                     return out;
                 }
@@ -484,8 +501,10 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
                     + "请轻柔提醒用户早点休息并顺口提一句明天重点（有早事提醒设好闹钟）。";
                 String body = callLlmConcise(sp, prompt, fallback);
                 String title = "夜深了，早点休息";
-                CcaNotificationReceiver.showNotification(ctx, 4_100_003, title, body, false, "", "");
-                emitFeed(ctx, "sleep", title, body);
+                CcaNotificationReceiver.showNotification(
+                    ctx, 4_100_003, title, body, false, "", "", "", "scene", "sleep", true,
+                    "proactive-sleep-" + System.currentTimeMillis()
+                );
                 out.put("ok", true); out.put("triggered", true); out.put("message", body);
                 return out;
             }
@@ -498,8 +517,10 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
                 }
                 String title = "该吃午饭啦";
                 String body = callLlmConcise(sp, "场景：工作日午饭轻提醒，简短贴心提醒吃点热乎的并歇会儿眼睛。", "忙一上午了，记得去吃点热乎的，顺便离开屏幕歇歇眼睛。");
-                CcaNotificationReceiver.showNotification(ctx, 4_100_007, title, body, false, "", "");
-                emitFeed(ctx, "health", title, body);
+                CcaNotificationReceiver.showNotification(
+                    ctx, 4_100_007, title, body, false, "", "", "", "scene", "health", true,
+                    "proactive-lunch-" + System.currentTimeMillis()
+                );
                 out.put("ok", true); out.put("triggered", true); out.put("message", body);
                 return out;
             }
@@ -519,8 +540,10 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
                 String body = !summary.isEmpty()
                     ? callLlmConcise(sp, "场景：晚间快递提醒。\n包裹：" + summary, fallback)
                     : fallback;
-                CcaNotificationReceiver.showNotification(ctx, 4_100_004, title, body, false, "", "");
-                emitFeed(ctx, "parcel", title, body);
+                CcaNotificationReceiver.showNotification(
+                    ctx, 4_100_004, title, body, false, "", "", "", "scene", "parcel", true,
+                    "proactive-parcel-" + System.currentTimeMillis()
+                );
                 out.put("ok", true); out.put("triggered", true); out.put("message", body);
                 return out;
             }
@@ -532,8 +555,10 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
                 }
                 String title = "喝口水歇一下";
                 String body = "坐了一会儿了，喝两口温水、远眺放松一下肩颈吧。";
-                CcaNotificationReceiver.showNotification(ctx, 4_100_005, title, body, false, "", "");
-                emitFeed(ctx, "health", title, body);
+                CcaNotificationReceiver.showNotification(
+                    ctx, 4_100_005, title, body, false, "", "", "", "scene", "health", true,
+                    "proactive-hydration-" + System.currentTimeMillis()
+                );
                 out.put("ok", true); out.put("triggered", true); out.put("message", body);
                 return out;
             }
@@ -557,8 +582,10 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
                 );
                 String dateStr = new SimpleDateFormat("M/d", Locale.CHINA).format(new Date());
                 String title = label + " · " + dateStr;
-                CcaNotificationReceiver.showNotification(ctx, isMorning ? 4_100_008 : 4_100_009, title, body, false, "", "");
-                emitFeed(ctx, "briefing", title, body);
+                CcaNotificationReceiver.showNotification(
+                    ctx, isMorning ? 4_100_008 : 4_100_009, title, body, false, "", "", "", "scene", "briefing", true,
+                    "proactive-briefing-" + System.currentTimeMillis()
+                );
                 out.put("ok", true); out.put("triggered", true); out.put("message", body);
                 return out;
             }
@@ -613,11 +640,11 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
             String body = callLlmConcise(sp, "场景：出发前智能提醒。\n信息：" + fallback, fallback);
             CcaNotificationReceiver.showNotification(
                 ctx, 4_120_000 + (Math.abs(id.hashCode()) % 500),
-                "出发提醒 · " + evTitle, body, false, deepLink, deepLink.isEmpty() ? "" : "高德导航"
+                "出发提醒 · " + evTitle, body, false, deepLink, deepLink.isEmpty() ? "" : "高德导航",
+                "", "scene", "travel", true, "proactive-departure-" + System.currentTimeMillis()
             );
             sent.put(id, now);
             sp.edit().putString(KEY_DEPARTURE_SENT, sent.toString()).apply();
-            emitFeed(ctx, "travel", "出发提醒 · " + evTitle, body);
             out.put("ok", true); out.put("triggered", true); out.put("message", body);
             return out;
         }
@@ -653,8 +680,10 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
                 if (diffDays == 0 || diffDays == 3) {
                     String title = diffDays == 0 ? "今天是重要日子" : "还有 3 天就是重要日子";
                     String body = callLlmConcise(sp, "场景：生日/纪念日轻提醒。\n内容：" + text + "（距今" + diffDays + "天）。", text);
-                    CcaNotificationReceiver.showNotification(ctx, 4_130_000 + i, title, body, false, "", "");
-                    emitFeed(ctx, "habit", title, body);
+                    CcaNotificationReceiver.showNotification(
+                        ctx, 4_130_000 + i, title, body, false, "", "", "", "scene", "habit", true,
+                        "proactive-anniversary-" + System.currentTimeMillis()
+                    );
                     sp.edit().putString(KEY_ANNIV_SENT_DATE, today).apply();
                     out.put("ok", true); out.put("triggered", true); out.put("message", body);
                     return out;
@@ -802,20 +831,6 @@ public class ProactiveAlarmReceiver extends BroadcastReceiver {
             sb.append(p.optString("title", ""));
         }
         return sb.toString();
-    }
-
-    private static void emitFeed(Context ctx, String category, String title, String body) {
-        try {
-            JSONObject ev = new JSONObject();
-            ev.put("id", "proactive-" + category + "-" + System.currentTimeMillis());
-            ev.put("title", title);
-            ev.put("body", body);
-            ev.put("category", category);
-            ev.put("deliverAt", System.currentTimeMillis());
-            ev.put("receivedAt", System.currentTimeMillis());
-            CcaEventStore.addHubFeed(ctx, ev);
-            CcaBridgePlugin.emitHubInbox(ev);
-        } catch (Exception ignored) {}
     }
 
     private static final class WeatherSummary {

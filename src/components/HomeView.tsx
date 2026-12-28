@@ -16,6 +16,7 @@ import type {
   CcaAction,
   CcaSettings,
   InstalledPlugin,
+  ProactiveResolvedAction,
   SharedItem,
   TabId,
 } from '../types/cca';
@@ -58,6 +59,7 @@ interface HomeViewProps {
   onMarkActionExecuted: (messageId: string, actionKey: string) => void;
   onRejectAction?: (messageId: string, actionKey: string) => void;
   onActionExecutedSuccess?: (action: CcaAction) => void;
+  onProactiveAction?: (messageId: string, action: ProactiveResolvedAction) => void;
   onRecallMessage?: (messageId: string) => void;
   onRegenerateMessage?: (assistantMessageId: string) => void;
   onEditResendMessage?: (
@@ -135,6 +137,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onMarkActionExecuted,
   onRejectAction,
   onActionExecutedSuccess,
+  onProactiveAction,
   onRecallMessage,
   onRegenerateMessage,
   onEditResendMessage,
@@ -489,6 +492,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               onMarkActionExecuted={onMarkActionExecuted}
               onRejectAction={onRejectAction}
               onActionExecutedSuccess={onActionExecutedSuccess}
+              onProactiveAction={onProactiveAction}
               onFollowUp={handleFollowUp}
               onRecallMessage={onRecallMessage}
               onRegenerateMessage={onRegenerateMessage}

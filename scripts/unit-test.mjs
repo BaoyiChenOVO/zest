@@ -2112,7 +2112,221 @@ async function main() {
       },
     });
     assert.equal(globalThis.__executedStubActions.length, 0, 'rejected ride_hail must not execute');
+
+    // Non-blocking inline card proposal test (zero modal popup, zero auto-exec)
+    const proposed = [];
+    let modalConfirmCalled = false;
+    let turnPropose = 0;
+    const proposeToolMsgs = [];
+    await harnessMod.runAgentHarness({
+      cfg: { providerId: 'mock', providerName: 'mock', baseUrl: '', apiKey: '', model: 'mock', supportsTools: true },
+      recentMessages: [],
+      lastUserText: '帮我订个五点的闹钟',
+      apiMessages: [{ role: 'user', content: '帮我订个五点的闹钟' }],
+      allTools: uTools,
+      builtinToolCtx: zeroHubBtCtx,
+      abortedRef: { value: false },
+      stripLengthLimitNotice: (t) => ({ text: t, hadNotice: false }),
+      flushSplitter: () => {},
+      callbacks: {
+        onDelta: () => {},
+        onProposeCard: (act) => { proposed.push(act); },
+        onConfirmTool: async () => {
+          modalConfirmCalled = true;
+          return { approved: false };
+        },
+        onDone: () => {},
+        onError: (e) => { throw new Error(e); },
+      },
+      runSingleTurn: async ({ apiMessages }) => {
+        turnPropose += 1;
+        if (turnPropose === 1) {
+          return {
+            content: '',
+            toolCalls: [{ index: 0, id: 'c-prop-1', name: 'zest_alarm_set', arguments: JSON.stringify({ hour: 17, minute: 0, message: '五点' }) }],
+            finishReason: 'tool_calls',
+          };
+        }
+        proposeToolMsgs.push(...apiMessages.filter((m) => m.role === 'tool'));
+        return { content: '点下面的卡片就能设好五点闹钟啦', toolCalls: [], finishReason: 'stop' };
+      },
+    });
+    assert.equal(modalConfirmCalled, false, 'onProposeCard must bypass blocking modal');
+    assert.equal(proposed.length, 1);
+    assert.equal(proposed[0].type, 'alarm');
+    assert.equal(proposed[0].hour, 17);
+    assert.equal(globalThis.__executedStubActions.length, 0, 'proposed card must wait for user tap');
+    assert.ok(proposeToolMsgs.some((m) => String(m.content).includes('内联操作卡片')));
     delete globalThis.__executedStubActions;
+
+    // =========================================================================
+    // Proactive Reminders -> In-App AI Proactive Chat Delivery
+    // =========================================================================
+    const deliveryPath = await transpileModule('src/services/proactiveDelivery.ts', tmpDir);
+    const delivery = await import(pathToFileURL(deliveryPath).href);
+
+    // 1. formatProactiveChatContent & buildProactiveChatMessage
+    assert.equal(
+      delivery.formatProactiveChatContent({ title: '喝口水', body: '起来活动一下肩颈' }),
+      '**喝口水**\n\n起来活动一下肩颈'
+    );
+    assert.equal(
+      delivery.formatProactiveChatContent({ title: '该吃午饭啦', body: '该吃午饭啦' }),
+      '该吃午饭啦'
+    );
+    assert.equal(
+      delivery.formatProactiveChatContent({ title: '开会', body: '开会了，带电脑' }),
+      '开会了，带电脑'
+    );
+    assert.equal(
+      delivery.formatProactiveChatContent({ title: '取快递', body: '' }),
+      '**取快递**\n\n到时间啦，记得看一下～'
+    );
+
+    const builtMsg = delivery.buildProactiveChatMessage({
+      id: 'item-1',
+      title: '出发提醒 · 实验楼',
+      body: '还有 25 分钟，出门记得带伞',
+      category: 'travel',
+      receivedAt: 1700000000000,
+      deepLinkUrl: 'amapuri://route/plan/',
+      deepLinkLabel: '高德导航',
+      reminderId: 'phase-abc',
+    }, 'phase_done');
+    assert.equal(builtMsg.id, 'proactive-item-1');
+    assert.equal(builtMsg.role, 'assistant');
+    assert.equal(builtMsg.proactive, true);
+    assert.equal(builtMsg.proactiveCategory, 'travel');
+    assert.equal(builtMsg.proactiveTitle, '出发提醒 · 实验楼');
+    assert.equal(builtMsg.proactiveReminderId, 'phase-abc');
+    assert.equal(builtMsg.proactiveActionMode, 'phase_check');
+    assert.equal(builtMsg.proactiveResolvedAction, 'phase_done');
+    assert.equal(builtMsg.actions?.[0]?.type, 'deeplink');
+    assert.equal(builtMsg.actions?.[0]?.label, '高德导航');
+
+    const builtDefaultCat = delivery.buildProactiveChatMessage({
+      id: 'item-2',
+      title: '新习惯',
+      body: '要不要记住',
+      receivedAt: 1700000000001,
+      actionMode: 'habit',
+    });
+    assert.equal(builtDefaultCat.proactiveCategory, 'habit');
+
+    // 2. collectDueWebReminders
+    const webDueNow = 1_767_000_000_000;
+    const dueRemId = 'rem-due-1';
+    const leadRemId = 'phase-lead-1';
+    const dueFeedId = `rem-${dueRemId}-due-${Math.floor((webDueNow - 60_000) / 60_000)}`;
+    const webDue = delivery.collectDueWebReminders(
+      [
+        {
+          id: dueRemId,
+          title: '交周报',
+          note: '发给组长',
+          dueAt: webDueNow - 60_000,
+          leadMinutes: [],
+          status: 'active',
+          source: 'manual',
+          category: 'schedule',
+          createdAt: webDueNow - 3600_000,
+          updatedAt: webDueNow - 3600_000,
+        },
+        {
+          id: leadRemId,
+          title: '去上课',
+          note: '带校园卡',
+          dueAt: webDueNow + 14 * 60_000,
+          leadMinutes: [15, 60],
+          status: 'active',
+          source: 'auto',
+          category: 'schedule',
+          createdAt: webDueNow - 3600_000,
+          updatedAt: webDueNow - 3600_000,
+        },
+        {
+          id: 'rem-done',
+          title: '已完成',
+          dueAt: webDueNow - 60_000,
+          leadMinutes: [],
+          status: 'done',
+          source: 'manual',
+          createdAt: webDueNow - 3600_000,
+          updatedAt: webDueNow - 3600_000,
+        },
+        {
+          id: 'rem-stale',
+          title: '太久前',
+          dueAt: webDueNow - 20 * 60_000,
+          leadMinutes: [],
+          status: 'active',
+          source: 'manual',
+          createdAt: webDueNow - 3600_000,
+          updatedAt: webDueNow - 3600_000,
+        },
+        {
+          id: 'rem-already',
+          title: '已发送',
+          dueAt: webDueNow - 60_000,
+          leadMinutes: [],
+          status: 'active',
+          source: 'manual',
+          createdAt: webDueNow - 3600_000,
+          updatedAt: webDueNow - 3600_000,
+        },
+      ],
+      webDueNow,
+      new Set([`rem-rem-already-due-${Math.floor((webDueNow - 60_000) / 60_000)}`])
+    );
+    assert.equal(webDue.length, 2, 'only active in-window undelivered due/lead reminders should emit');
+    assert.ok(webDue.some((x) => x.id === dueFeedId && x.actionMode === 'reminder'));
+    assert.ok(webDue.some((x) => x.reminderId === leadRemId && x.actionMode === 'phase_check' && x.title.startsWith('15 分钟后：')));
+
+    // 3. normalizeLlmConversationRoles
+    const normLeading = delivery.normalizeLlmConversationRoles([
+      { role: 'system', content: '你是 Zest。' },
+      { role: 'assistant', content: '早安，今天有雨记得带伞。', proactive: true },
+      { role: 'user', content: '那我中午穿啥？' },
+    ]);
+    assert.equal(normLeading.length, 2);
+    assert.equal(normLeading[0].role, 'system');
+    assert.ok(String(normLeading[0].content).includes('本轮对话前你刚刚主动发给用户的提醒'));
+    assert.ok(String(normLeading[0].content).includes('早安，今天有雨记得带伞。'));
+    assert.equal(normLeading[1].role, 'user');
+
+    const imgContent = [
+      { type: 'text', text: '看看这张图' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,abc' } },
+    ];
+    const normConsecutive = delivery.normalizeLlmConversationRoles([
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: '你好呀' },
+      { role: 'assistant', content: '喝口水吧', proactive: true },
+      { role: 'assistant', content: '10 分钟后开会', proactive: true },
+      { role: 'user', content: imgContent },
+    ]);
+    assert.equal(normConsecutive.length, 4);
+    assert.deepEqual(normConsecutive.map((m) => m.role), ['system', 'user', 'assistant', 'user']);
+    assert.ok(String(normConsecutive[2].content).includes('你好呀'));
+    assert.ok(String(normConsecutive[2].content).includes('[主动提醒] 喝口水吧'));
+    assert.ok(String(normConsecutive[2].content).includes('[主动提醒] 10 分钟后开会'));
+    assert.ok(!('proactive' in normConsecutive[2]), 'internal proactive flag must be stripped');
+    assert.deepEqual(normConsecutive[3].content, imgContent, 'multimodal user content array must be preserved');
+
+    // 4. Static contract assertions on Android Java proactive chat mirror pipeline
+    const [parJava, cnrJava, mainJava] = await Promise.all([
+      fs.readFile(path.join(root, 'android/app/src/main/java/app/zest/assistant/ProactiveAlarmReceiver.java'), 'utf8'),
+      fs.readFile(path.join(root, 'android/app/src/main/java/app/zest/assistant/CcaNotificationReceiver.java'), 'utf8'),
+      fs.readFile(path.join(root, 'android/app/src/main/java/app/zest/assistant/MainActivity.java'), 'utf8'),
+    ]);
+    assert.ok(parJava.includes('EXTRA_CATEGORY'), 'ProactiveAlarmReceiver must propagate EXTRA_CATEGORY');
+    assert.ok(parJava.includes('category != null && !category.isEmpty() ? category : "schedule",\n                true,\n                feedId'), 'custom_reminder must pass deliverToChat=true');
+    assert.ok(cnrJava.includes('CcaEventStore.addHubFeed(ctx, ev)'), 'CcaNotificationReceiver must persist proactive feed');
+    assert.ok(cnrJava.includes('CcaBridgePlugin.emitHubInbox(ev)'), 'CcaNotificationReceiver must emit hubInbox');
+    assert.ok(cnrJava.includes('putExtra("zest_open_tab", "home")'), 'notification click must open home chat tab');
+    assert.ok(mainJava.includes('"home".equals(openTab)'), 'MainActivity must handle zest_open_tab=home');
+    assert.ok(mainJava.includes('CcaBridgePlugin.emitOpenTab("home", reminderId)'), 'MainActivity must emit openTab event');
 
     console.log('ALL_UNIT_TESTS_PASSED');
   } finally {

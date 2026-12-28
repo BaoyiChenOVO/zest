@@ -59,6 +59,12 @@ public class MainActivity extends BridgeActivity {
         if ("ledger".equals(openTab)) {
             intent.removeExtra("zest_open_tab");
             CcaBridgePlugin.emitLedgerChanged("open_tab", null);
+        } else if ("home".equals(openTab)) {
+            String reminderId = intent.getStringExtra("zest_reminder_id");
+            intent.removeExtra("zest_open_tab");
+            intent.removeExtra("zest_reminder_id");
+            CcaEventStore.setPendingOpenTab(this, "home", reminderId);
+            CcaBridgePlugin.emitOpenTab("home", reminderId);
         }
         String action = intent.getAction();
         String type = intent.getType();
